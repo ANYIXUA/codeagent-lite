@@ -5,6 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "codeagent-lite"
 version = "0.1.0"
+description = "A standard-library-only, verifiable agent loop demo with an installable CLI"
+readme = "README.md"
+license = {file = "LICENSE"}
 requires-python = ">=3.11"
 dependencies = []
 

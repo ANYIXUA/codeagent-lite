@@ -1,0 +1,9 @@
+dist/
+build/
+*.egg-info/
+__pycache__/
+# Internal records and local tool configuration never enter the repository.
+docs/internal/
+.workbuddy-ai/
+.claude/
+.openidea/

@@ -32,6 +32,8 @@ def json_object(result):
         "final_message": result.final_message,
         "diff": result.diff,
         "ledger": _safe_ledger(result.ledger),
+        "warnings": list(getattr(result, "warnings", ()) or ()),
+        "verifier": getattr(result, "verifier", None),
     }
 
 

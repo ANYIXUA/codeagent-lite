@@ -66,6 +66,15 @@ class Ledger:
         self._last_dispatch += 1
         return self._last_dispatch
 
+    def observe_dispatch(self, dispatch_id):
+        """记录外部传入的 dispatch_id（重放/恢复），保证后续分配仍单调递增。
+
+        为什么不在网关里自增：dispatch_id 的唯一分配入口始终是 ledger；外部
+        指定已有或更大的编号时只同步水位线，不重排、不复用旧编号。
+        """
+        if isinstance(dispatch_id, int) and not isinstance(dispatch_id, bool):
+            self._last_dispatch = max(self._last_dispatch, dispatch_id)
+
     def semantic_key(self, tool, arguments):
         return semantic_key(self.session_id, tool, arguments)
 

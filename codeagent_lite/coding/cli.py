@@ -355,14 +355,20 @@ def _dispatch(cmd, stdin, stdout, stderr, isatty):
         try:
             model = build_model(config)
             result = runtime.run_exec(model, cmd.task, root.path, cmd.sandbox,
-                                      cmd.full_auto)
+                                      cmd.full_auto, audit_factory=build_audit)
         except Exception:
             # 未预期异常只输出稳定码与脱敏结果，不输出异常原文或 traceback。
             result = runtime.failed_result("internal_error", cmd.full_auto)
+        warnings = list(getattr(result, "warnings", ()) or ())
         if cmd.json:
+            # JSON 模式下警告只进入 JSON 的 warnings 数组，保证 stdout 是单个对象、
+            # stderr 不混入额外输出。
             stdout.write(render_json(result))
         else:
             stdout.write(render_human(result))
+            # 人读模式把审计降级等警告写 stderr，不得静默通过。
+            for code in warnings:
+                print(f"warning {code}", file=stderr)
         return result.exit_code
 
     # 交互/一次性/resume 的完整运行时在后续切片接入；当前返回稳定用法错误，
@@ -380,3 +386,13 @@ def build_model(config):
     if config.model == "mock":
         return MockModel()
     raise RuntimeError("live model unavailable")
+
+
+def build_audit(session_id):
+    """审计端口工厂：S2 使用内存审计，S5 接入落盘审计时改由本函数返回 AuditWriter。
+
+    测试通过 patch 本函数注入失败审计端口；生产不提供跳过审计或放宽 fail-closed
+    的 CLI 选项或环境变量。
+    """
+    from .audit import MemoryAudit
+    return MemoryAudit(session_id)

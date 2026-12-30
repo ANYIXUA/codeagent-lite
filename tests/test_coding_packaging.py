@@ -24,6 +24,8 @@ class Packaging(unittest.TestCase):
         })
         self.assertIn("codeagent_lite.coding",
                       config["tool"]["setuptools"]["packages"])
+        self.assertIn("codeagent_lite.coding.tools",
+                      config["tool"]["setuptools"]["packages"])
 
 
 if __name__ == "__main__":

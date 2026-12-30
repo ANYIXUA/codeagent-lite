@@ -16,5 +16,5 @@ codeagent = "codeagent_lite.__main__:main"
 codeagent-lite = "codeagent_lite.__main__:main"
 
 [tool.setuptools]
-packages = ["codeagent_lite", "codeagent_lite.coding"]
+packages = ["codeagent_lite", "codeagent_lite.coding", "codeagent_lite.coding.tools"]
 include-package-data = false

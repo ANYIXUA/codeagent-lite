@@ -321,7 +321,26 @@ def main_entry(argv, stdin, stdout, stderr, isatty):
 
 
 def _dispatch(cmd, stdin, stdout, stderr, isatty):
-    # 后续任务逐步接入 demo 适配、配置校验、仓库探测与 exec 运行时；
-    # 未接入前返回稳定用法错误，不产生任何副作用。
+    # demo 兼容路径与 002 配置/仓库/会话隔离，由 T05 的 demo_cli 单独适配。
+    if cmd.kind == "demo":
+        print(f"usage {INVALID_USAGE}", file=stderr)
+        return 4
+
+    # 配置校验必须在探测仓库、创建会话和调用模型之前完成：环境/配置非法属于
+    # 退出码 1，与命令行参数非法（4）严格区分，且不产生任何副作用。
+    from .config import ConfigError, load_model_config
+    import os
+
+    try:
+        load_model_config(os.environ, cmd.model, cmd.model_timeout)
+    except ConfigError as exc:
+        if exc.missing:
+            print("failed invalid_config missing " + " ".join(exc.missing), file=stderr)
+        else:
+            print("failed invalid_config", file=stderr)
+        return 1
+
+    # 后续任务逐步接入仓库探测与 exec 运行时；未接入前返回稳定用法错误，
+    # 不产生任何副作用。
     print(f"usage {INVALID_USAGE}", file=stderr)
     return 4

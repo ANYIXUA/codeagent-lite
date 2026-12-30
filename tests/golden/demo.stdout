@@ -1,0 +1,4 @@
+1 turn=1 call=1 read_snippet allow executing executed=true ok
+2 turn=1 call=1 read_snippet allow succeeded executed=true ok
+completed verified turns=2 executions=1
+includes_three=false

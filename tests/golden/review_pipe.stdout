@@ -1,0 +1,5 @@
+1 turn=1 call=1 read_snippet allow executing executed=true ok
+2 turn=1 call=1 read_snippet allow succeeded executed=true ok
+3 turn=2 call=2 mark_reviewed ask waiting executed=false pending
+4 turn=2 call=2 mark_reviewed ask canceled executed=false confirmation_unavailable
+blocked confirmation_unavailable turns=2 executions=1

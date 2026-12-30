@@ -178,7 +178,7 @@ def _build_demo(options, positionals):
     if len(positionals) > 1 or (positionals and positionals[0] not in DEMO_TASKS):
         raise UsageError(INVALID_USAGE)
     model = options.get("--model", "mock")
-    if model not in DEMO_MODELS:
+    if "--model" in options and model not in DEMO_MODELS:
         raise UsageError(INVALID_OPTION_VALUE)
     search = options.get("--search", "")
     if search and search != "bocha":
@@ -317,15 +317,15 @@ def main_entry(argv, stdin, stdout, stderr, isatty):
         print(f"usage {TTY_REQUIRED}", file=stderr)
         return 4
 
+    # demo 子命令走隔离适配：不读 002 配置、不探测 Git 仓库、不创建会话。
+    if cmd.kind == "demo":
+        from .demo_cli import run_demo
+        return run_demo(argv, stdin, stdout, stderr, isatty)
+
     return _dispatch(cmd, stdin, stdout, stderr, isatty)
 
 
 def _dispatch(cmd, stdin, stdout, stderr, isatty):
-    # demo 兼容路径与 002 配置/仓库/会话隔离，由 T05 的 demo_cli 单独适配。
-    if cmd.kind == "demo":
-        print(f"usage {INVALID_USAGE}", file=stderr)
-        return 4
-
     # 配置校验必须在探测仓库、创建会话和调用模型之前完成：环境/配置非法属于
     # 退出码 1，与命令行参数非法（4）严格区分，且不产生任何副作用。
     from .config import ConfigError, load_model_config

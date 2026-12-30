@@ -1,7 +1,9 @@
 """结构化白名单命令；处理器只由网关在审批和执行审计成功后调用。"""
 
 import os
+import signal
 import subprocess
+import time
 
 from .. import policy
 from ..context import redact_text
@@ -16,6 +18,47 @@ def child_env():
             if not key.upper().startswith("CODEAGENT_")}
 
 
+def taskkill_argv(pid):
+    return ["taskkill", "/T", "/F", "/PID", str(pid)]
+
+
+def _terminate_tree(process):
+    # 测试可能派生编译器或其他测试进程。Windows 仅 kill 父进程会留下子进程，
+    # 故用系统 taskkill /T /F；脱离进程树的后代仍可能存活，不承诺 OS 隔离。
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                taskkill_argv(process.pid), shell=False, timeout=5,
+                executable=os.path.join(os.environ["SystemRoot"], "System32", "taskkill.exe"),
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, env=child_env(), check=False)
+        except (KeyError, OSError, subprocess.SubprocessError):
+            pass
+    else:
+        # 新会话让组号等于子进程 PID，避免误杀调用者。即使组长已退出，
+        # 仍需向忽略 TERM 的后代发送 KILL。
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(process.pid, sig)
+            except ProcessLookupError:
+                break
+            except OSError:
+                continue
+            if sig == signal.SIGTERM:
+                time.sleep(0.15)
+    if process.poll() is None:
+        try:
+            process.kill()
+        except OSError:
+            pass
+    # 脱离的后代可能继续持有管道，回收时也不能无限阻塞。
+    try:
+        return process.communicate(timeout=2)
+    except subprocess.TimeoutExpired as exc:
+        process.poll()
+        return exc.output or b"", exc.stderr or b""
+
+
 def build_run_command_handler(root, sandbox):
     def run_command(arguments):
         # 审批等待期间路径或链接可能改变，启动前再查一次，不能信任旧的解析。
@@ -28,21 +71,31 @@ def build_run_command_handler(root, sandbox):
             return envelope_error("command_not_allowed")
         # 逐项直传避免 Shell 二次解释。关闭 stdin，避免测试读走后续审批输入。
         # communicate 同时排空两路管道，避免只读一路时另一路写满造成死锁。
+        # Windows 上 npm.cmd 由系统按批处理语义启动，解释器仍可能介入。
+        # 只传 PATH 解析的固定垫片与已校验的 test/--silent，不拼接 cmd /c。
         try:
             process = subprocess.Popen(
                 [executable, *arguments["args"]], shell=False, cwd=cwd.abs_path,
                 env=child_env(), stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                start_new_session=(os.name == "posix"))
         except (OSError, ValueError, subprocess.SubprocessError):
             return envelope_error("spawn_failed", {"exit_code": None, "timed_out": False})
-        stdout, stderr = process.communicate()
+        timed_out = False
+        try:
+            stdout, stderr = process.communicate(timeout=arguments.get("timeout_seconds", 120))
+        except subprocess.TimeoutExpired:
+            # 超时前测试可能已有副作用，不能重试，也不退还 executing 的预算。
+            timed_out = True
+            stdout, stderr = _terminate_tree(process)
         # 非零退出是测试失败等正常命令结果，仍然提供证据给模型与 Verifier。
-        return envelope_ok({
-            "exit_code": process.returncode, "timed_out": False,
+        data = {
+            "exit_code": process.returncode, "timed_out": timed_out,
             "stdout": stdout.decode("utf-8", "replace"),
             "stderr": stderr.decode("utf-8", "replace"),
             "stdout_truncated": False, "stderr_truncated": False,
-        })
+        }
+        return envelope_error("timeout", data) if timed_out else envelope_ok(data)
     return run_command
 
 

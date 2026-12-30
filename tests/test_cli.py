@@ -123,6 +123,7 @@ class Commands(unittest.TestCase):
 
 DEMO = "python -B -S -m codeagent_lite demo"
 SUITE = 'python -B -S -m unittest discover -s tests -p "test_*.py" -v'
+CI_SUITE = 'python -B -m unittest discover -s tests -p "test_*.py" -v'
 
 
 def snapshot():
@@ -148,12 +149,16 @@ def monitor(event, args):
 
 class Offline(unittest.TestCase):
     def test_documented_commands(self):
-        for name in ("README.md", "README.zh-CN.md", ".github/workflows/ci.yml"):
+        for name, expected_suite in (
+            ("README.md", SUITE),
+            ("README.zh-CN.md", SUITE),
+            (".github/workflows/ci.yml", CI_SUITE),
+        ):
             with self.subTest(name=name):
                 self.assertTrue(Path(name).is_file())
                 lines = [s.strip() for s in Path(name).read_text(encoding="utf8").splitlines()]
                 self.assertIn(DEMO, lines)
-                self.assertIn(SUITE, lines)
+                self.assertIn(expected_suite, lines)
 
     def test_suite_gate(self):
         self.assertTrue(check_log("Ran 2 tests in 0.1s\n\nOK\n"))

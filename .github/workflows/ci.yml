@@ -30,7 +30,7 @@ jobs:
           python -V
           python -B -S -m codeagent_lite demo
           {
-            python -B -S -m unittest discover -s tests -p "test_*.py" -v
+            python -B -m unittest discover -s tests -p "test_*.py" -v
           } 2>&1 | tee "$RUNNER_TEMP/result.txt"
           python -B -S -c 'import sys; sys.path.insert(0,"tests"); from test_cli import check_log; sys.exit(not check_log(open(sys.argv[1],encoding="utf-8").read()))' "$RUNNER_TEMP/result.txt"
 

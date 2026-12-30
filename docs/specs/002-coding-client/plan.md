@@ -1,7 +1,7 @@
 # CodeAgent 002 · 本地编码客户端实施计划
 
-基线：`coding-client-02-r2`（来源：`docs/specs/002-coding-client/spec.md`）
-范围：仅本计划。不包含 tasks、不包含实现代码、不修改 spec。
+基线：`coding-client-02-r3`（来源：`docs/specs/002-coding-client/spec.md`）
+范围：仅本计划。不包含实现代码；r3 增补审计、语义幂等、归档与 Verifier 的方案，不改变 S1 已实现行为。
 原则：spec 是唯一真相来源；本计划只做方案取舍，任何与 spec 不一致之处以 spec 为准并在第 0 节显式列出，不在计划中改需求、加功能或放宽安全边界。
 
 ---
@@ -10,7 +10,7 @@
 
 ### 0.1 未发现需求级冲突
 
-逐条核对 REQ-01 至 REQ-19、AC-01 至 AC-19 与第 5–9 节接口后，未发现两条 REQ 相互否定或 AC 与 REQ 语义相反的情况。以下三处是**文本张力**，计划按“更严格者优先、不新增行为”的口径落地，并列入待确认：
+逐条核对 REQ-01 至 REQ-23、AC-01 至 AC-23 与第 5–9 节接口后，未发现两条 REQ 相互否定或 AC 与 REQ 语义相反的情况。r3 的 32 KiB 摘要+归档口径见第 0.3 节，不改变 7.1 的含信封 ≤32 KiB 硬约束。以下三处是**文本张力**，计划按“更严格者优先、不新增行为”的口径落地，并列入待确认：
 
 1. **32 KiB 上限的两种表述**：7.1 规定“单个工具观察（含信封）序列化后上限 32 KiB”；REQ-05/07/08 又分别写“内容 32 KiB”“stdout/stderr 合计保留末尾最多 32 KiB”“观察中的 diff 上限 32 KiB”。两者同时成立时，载荷必须先预留信封字节，再按 7.1 继续截断，保证**序列化后的整个观察** ≤ 32 KiB。计划按 7.1 为硬约束。
 2. **最终 diff 捕获失败的错误来源**：REQ-15 写“捕获失败时以 `stopped`（2，`diff_unavailable`）结束”，AC-15 写“`git_diff` 失败退出 2 `diff_unavailable`”。计划把两者统一为：内部最终 diff 捕获失败与工具 `git_diff` 自身失败都映射到稳定码 `diff_unavailable`/`timeout` 语义，但**内部捕获**失败直接终止任务为 `stopped/diff_unavailable`；工具 `git_diff` 失败仍按 7.2 返回观察（不直接终止）。不改变 AC 的可观察结果。
@@ -19,6 +19,15 @@
 ### 0.2 不拍板的事项
 
 spec 第 12 节延后的 A-08、A-14、A-15、A-18、A-19 按正文 interim 默认执行；A-18 委托 plan 确定依赖下限，本计划第 4 节给出下限与理由，但仍列入第 9 节待审核确认。其余实现层取舍（会话 ID 形态、Windows `.cmd` 启动细节、`tool_error` 是否算“成功工具调用”等）列入第 9 节，不当作既定事实。
+
+### 0.3 r3 增补口径
+
+1. 对齐 vibe-code 内核机制但不移植服务端形态：不引入关系库、Redis、Worker、Outbox、分布式调度或远端审计汇聚；工具仍恰好六个，审计查询是 CLI 命令。
+2. 审计文件与会话 JSONL 分开，`coding/audit.py` 是唯一写审计文件的模块；gateway/runtime 只发审计事件，不直接写文件；`audit` 不依赖 runtime。审计写入失败或审计文件被删除/尾校验失败时写文件与执行命令 fail-closed（`audit_unavailable`），只读工具可继续但输出警告。
+3. 32 KiB 观察上限不变；r3 REQ-22 将超限处理细化为“结构化摘要进上下文 + 脱敏原文归档到 `~/.codeagent-lite/sessions/<session-id>.results/<dispatch_id>.txt`”，摘要含信封序列化仍 ≤32 KiB。
+4. 语义幂等键与 `dispatch_id` 并存：`dispatch_id` 管派发去重，语义键管 `apply_patch` 副作用回执核对；`run_command` 只记回执不拦截，只读工具不建回执。
+5. Verifier 是运行时内的规则步骤，不调用模型；证据来自本次 run 的审计事件，`diff_captured` 与 `verifier_result` 均落审计。
+6. 切片归属：审计事件与哈希链、语义幂等随 S2（T08/T11 扩展）；归档随 S2 上下文（T15 扩展）；Verifier 随 S3（T24 扩展）；会话/恢复配合 T30/T33 扩展；`audit` 查询命令新增为 S7 任务 T43。S1 任务 T01–T07 不改。
 
 ---
 
@@ -30,26 +39,27 @@ spec 第 12 节延后的 A-08、A-14、A-15、A-18、A-19 按正文 interim 默�
 
 | 模块 | 职责 | 对外接口（语义级） | 依赖方向 |
 | --- | --- | --- | --- |
-| `coding/cli.py` | 命令面解析（交互/一次性/`exec`/`resume`/`demo`、`-h/--help`）、参数合法性校验、退出码映射、装配各组件、`--json` 与人读输出选择 | `main(argv, stdin, stdout, stderr, isatty) -> int`；`parse(argv) -> Command`；`dispatch(cmd, io) -> int` | 只依赖 `config`、`runtime`、`session`、`output`、`terminal`、`demo` 适配；不直接接触工具处理器 |
+| `coding/cli.py` | 命令面解析（交互/一次性/`exec`/`resume`/`demo`/`audit`、`-h/--help`）、参数合法性校验、退出码映射、装配各组件、`--json` 与人读输出选择 | `main(argv, stdin, stdout, stderr, isatty) -> int`；`parse(argv) -> Command`；`dispatch(cmd, io) -> int` | 只依赖 `config`、`runtime`、`session`、`output`、`terminal`、`demo` 适配、`audit` 查询；不直接接触工具处理器 |
 | `coding/config.py` | 读取并校验 `CODEAGENT_LITE_MODEL_*`、沙箱/模型枚举、超时、默认预算常量（30/60/256 KiB）；区分“命令行非法（4）”与“配置非法（1）”；提供依赖注入入口（测试用） | `load_model_config(env, model, timeout)`；`CodingLimits`（默认值固定，仅内部构造可注入）；`UsageError`/`ConfigError` 分类 | 仅依赖标准库与 `contracts` 兼容层；不读仓库 |
 | `coding/workspace.py` | 仓库根探测（`git rev-parse --show-toplevel`）、路径规范化与根边界、敏感文件判定、跨平台大小写/盘符/UNC/符号链接处理、二进制判定 | `RepoRoot.discover(cwd)`；`validate_path(raw, mode, root, purpose)`；`is_sensitive(rel_or_abs)`；`is_binary(sample)` | 依赖标准库；子进程仅用于 `git rev-parse` 与 git 只读调用（由 `diff`/`tools` 调用） |
 | `coding/policy.py` | 三档沙箱矩阵（工具级 allow/deny/ask）、敏感文件清单、命令白名单匹配器（含 `git` 的 `rev:path` 拒绝与路径段检查） | `permission(tool, sandbox) -> allow/deny/ask`；`check_command(argv, root, mode) -> ok/code`；`check_path_args(...)` | 依赖 `workspace`；无 I/O 之外副作用 |
-| `coding/gateway.py` | 六阶段管线：权限 → Schema → 幂等 → 预算预检 → 审批 → 执行扣费；分配 `dispatch_id`；维护幂等表；拒绝不扣预算；处理器引用只存网关内部 | `CodingGateway.dispatch(request) -> Observation | Pending`；`resolve(reply)`；`catalog()`；`view()`；`restore(events)` | 依赖 `policy`、`ledger`、工具注册表（只接收处理器引用，不暴露给 runtime/model） |
-| `coding/ledger.py` | 002 账本与预算计数：`dispatch_id` 单调分配、工具调用计数、回合计数、安全事件视图；从会话事件恢复计数器 | `Ledger(max_tool_calls)`；`allocate_dispatch()`；`record(...)`；`view()`（安全字段）；`restore(events)` | 只依赖标准库；被 gateway/runtime/session 使用 |
-| `coding/context.py` | 模型上下文装配：系统约束、任务、仓库根、沙箱、工具目录、`AGENTS.md`、会话历史、工具观察、预算剩余；字节预算与旧交互丢弃 | `ContextAssembler.build(state) -> Projection | ContextStop`；`load_agents_md(root)` | 依赖标准库；不读策略之外的路径；不调用模型 |
+| `coding/gateway.py` | 六阶段管线：权限 → Schema → 幂等（`dispatch_id` 键 + 语义键）→ 预算预检 → 审批 → 执行扣费；分配 `dispatch_id`；维护幂等表与回执写入；拒绝不扣预算；处理器引用只存网关内部；按阶段发出审计事件（经注入的 audit 端口，不直接写文件）；审计不可用时写/命令 fail-closed | `CodingGateway.dispatch(request) -> Observation | Pending`；`resolve(reply)`；`catalog()`；`view()`；`restore(events)` | 依赖 `policy`、`ledger`、工具注册表、`audit` 事件接口（只发事件，不写文件；不暴露处理器引用给 runtime/model） |
+| `coding/ledger.py` | 002 账本与预算计数：`dispatch_id` 单调分配、工具调用计数、回合计数、安全事件视图；语义幂等键 `session_id:tool:sha256(canonical_args)` 与副作用回执表（`apply_patch` 成功回执、`run_command` 只记不拦截、只读工具不建回执）；从会话事件恢复计数器与回执 | `Ledger(max_tool_calls)`；`allocate_dispatch()`；`semantic_key(...)`；`receipt(...)`；`record(...)`；`view()`（安全字段）；`restore(events)` | 只依赖标准库；被 gateway/runtime/session 使用；不导入 audit 的写文件实现 |
+| `coding/audit.py` | 审计事件构造、规范化序列化、哈希链、append-only 写入（会话开始建文件、每次追加前校验文件存在与尾部哈希/长度）、链校验、查询（事件流/`--verify`/归档分页读取） | `AuditWriter.append(event) -> record`；`verify_chain(records) -> VerifyResult`；`query_events(session_id)`；`read_result_page(session_id, dispatch_id, page)` | 只依赖标准库；不导入 gateway/runtime/session；被 gateway/runtime 通过端口调用，被 `cli` 的 `audit` 子命令调用 |
+| `coding/context.py` | 模型上下文装配：系统约束、任务、仓库根、沙箱、工具目录、`AGENTS.md`、会话历史、工具观察、预算剩余；字节预算与旧交互丢弃；超 32 KiB 工具观察生成结构化摘要并脱敏归档到 `~/.codeagent-lite/sessions/<session-id>.results/<dispatch_id>.txt` | `ContextAssembler.build(state) -> Projection | ContextStop`；`load_agents_md(root)`；`summarize_and_archive(observation, dispatch_id, session_id)` | 依赖标准库；只写 results 归档目录，不写审计文件；不读策略之外的路径；不调用模型 |
 | `coding/providers.py` | 模型端口：`MockModel`（离线、脚本化、可计数）与 `LiveModel`（OpenAI 兼容流式 Chat Completions）；流式 SSE 解析与 `delta.tool_calls` 按 index 累积；超时/HTTP/截断分类；URL 校验沿用 001 思路 | `ModelProvider.next(messages, catalog, timeout) -> TurnDecision`（含多个 `ToolRequest` 或最终答复）；`parse_stream(events)` | 依赖 `httpx`（仅 live）、`check_timeout` 复用、`contracts` 新类型；不自动重试/重定向/回退 |
-| `coding/runtime.py` | 一次任务循环：上下文装配 → 模型调用 → 多工具按序串行经网关 → 观察回填 → 结束判定；审批等待、拒绝、预算、取消、最终 diff 捕获；`blocked_after_denial` 判定 | `TaskRunner.run(task, session) -> TaskResult`；`cancel()` | 依赖 `context`、`gateway`、`providers`、`ledger`、`approval`、`diff`、`session`；不持有处理器引用 |
+| `coding/runtime.py` | 一次任务循环：上下文装配 → 模型调用 → 多工具按序串行经网关 → 观察回填 → 结束判定；审批等待、拒绝、预算、取消、最终 diff 捕获；`blocked_after_denial` 判定；Run/Step 状态机与状态迁移审计；最终 diff 成功后执行 Verifier 证据核对步骤 | `TaskRunner.run(task, session) -> TaskResult`；`cancel()`；`verify_completion(...)` | 依赖 `context`、`gateway`、`providers`、`ledger`、`approval`、`diff`、`session`、`audit` 事件端口；不持有处理器引用，不直接写审计文件 |
 | `coding/approval.py` | 审批请求构造（工具名/目标/影响范围/沙箱/是否持久化）、按键解析（y/a/n/回车/其他）、会话授权作用域（`apply_patch` 工作区内非敏感、`run_command` 精确 command+args）、沙箱切换/恢复失效 | `ApprovalPort.ask(pending) -> Choice`；`ApprovalPolicy.grant/check/clear`；内存流测试入口 | 依赖 `terminal`（仅在交互 TTY 时）；不接触工具处理器 |
-| `coding/session.py` | 会话 JSONL 创建/追加/解析；首行会话头与基线；事件 schema 校验；`seq`/`dispatch_id` 恢复；权限 0700/0600；`resume` 查找、同仓库校验、损坏检测、未决调用标记取消 | `SessionStore.create(...)`；`append(event)`；`load(session_id/repo_root)`；`latest(repo_root)`；`resolve_id(raw)` | 依赖标准库、`workspace`；不写密钥/原始确认输入/traceback/原始 HTTP 正文 |
+| `coding/session.py` | 会话 JSONL 创建/追加/解析；首行会话头与基线；事件 schema 校验；`seq`/`dispatch_id` 恢复；权限 0700/0600；`resume` 查找、同仓库校验、损坏检测、未决调用标记取消；与会话审计文件分离并用 `session_id`+`dispatch_id` 关联；持久化副作用回执事件供恢复 | `SessionStore.create(...)`；`append(event)`；`load(session_id/repo_root)`；`latest(repo_root)`；`resolve_id(raw)` | 依赖标准库、`workspace`；不写密钥/原始确认输入/traceback/原始 HTTP 正文；不写审计文件 |
 | `coding/diff.py` | `git_diff` 工具实现与最终 diff 捕获、基线与本次改动分离、敏感段省略、二进制摘要、32 KiB/256 KiB 截断；固定 git 参数、禁用外部 diff/textconv/pager | `git_diff(args, root, mode) -> Observation`；`capture_final(root, baseline, mode) -> FinalDiff`；`capture_baseline(root)` | 依赖 `workspace`、`policy`；子进程仅 `git` 只读命令 |
 | `coding/tools/read.py` | `list_files`、`read_file`、`search_text` 的确定性实现与截断、二进制/敏感/`.git` 跳过、观察信封 | 处理器函数（仅由注册表持有，交给网关） | 依赖 `workspace`、`policy`、`tools/common.py` |
 | `coding/tools/patch.py` | `apply_patch`：结构校验、虚拟副本顺序应用、全量校验后逐文件原子替换、无回滚/无重试、超时单次 | 处理器函数 | 依赖 `workspace`、`policy` |
 | `coding/tools/command.py` | `run_command`：argv 直传、白名单复核、cwd/路径参数校验、环境剔除 `CODEAGENT_*`、无 stdin、末尾 32 KiB 截断、超时终止进程树 | 处理器函数 | 依赖 `policy`、`workspace`、平台子进程适配 |
 | `coding/tools/__init__.py` | 恰好六个工具的注册表、工具 Schema、观察信封与统一截断、工具目录描述 | `registry(root, mode, ...) -> ToolRegistry`；`catalog()`；`envelope(...)` | 依赖上述工具模块；处理器引用只交给网关 |
 | `coding/terminal.py` | 交互终端边界：`rich` 渲染、`prompt_toolkit` 输入/历史、TTY 判定；非 TTY 与 `--json` 完全不导入交互组件 | `TerminalRenderer`、`InteractiveInput`；惰性导入 | 仅在交互 TTY 分支导入 `rich`/`prompt_toolkit`；其他模块不得直接导入二者 |
-| `coding/output.py` | 人读输出（最终答复与 diff 写 stdout，进度/审批/诊断写 stderr，`full_auto=true` 醒目行）与 `exec --json` 单对象输出、字段构造、安全账本视图 | `render_human(result)`；`render_json(result)`；`exit_code(result)` | 依赖 `terminal`（仅 TTY 渲染）、`diff` 数据结构；不读取模型密钥 |
+| `coding/output.py` | 人读输出（最终答复与 diff 写 stdout，进度/审批/诊断写 stderr，`full_auto=true` 醒目行；审计降级警告与 Verifier 缺失证据说明）与 `exec --json` 单对象输出、字段构造（含 `verifier`、`warnings`）、安全账本视图；`audit` 查询的人读/JSON 输出 | `render_human(result)`；`render_json(result)`；`exit_code(result)`；`render_audit(...)` | 依赖 `terminal`（仅 TTY 渲染）、`diff` 数据结构、`audit` 查询结果；不读取模型密钥 |
 | `coding/demo_cli.py` | 001 兼容适配：识别 `demo [demo|review]` 与旧选项、参数非法返回 4、调用 001 的 `run/Confirm/display`；不加载 002 运行时 | `run_demo(argv, stdin, stdout, stderr, isatty) -> int` | 依赖 `codeagent_lite.__main__` 现有符号；不导入 `coding` 其余模块（避免污染 demo） |
-| `coding/errors.py` | 稳定错误码常量、异常到安全码映射、脱敏摘要（不含异常原文） | 常量与映射函数 | 仅标准库 |
+| `coding/errors.py` | 稳定错误码常量、异常到安全码映射、脱敏摘要（不含异常原文）；新增 `audit_unavailable`、`audit_not_found`、`audit_result_not_found`、`audit_corrupt`、`audit_chain_broken`、`unverified` 等稳定码 | 常量与映射函数 | 仅标准库 |
 
 ### 1.2 与现有代码的关系
 
@@ -77,7 +87,7 @@ spec 第 12 节延后的 A-08、A-14、A-15、A-18、A-19 按正文 interim 默�
 
 ### 1.4 依赖方向约束
 
-`cli → runtime → {context, providers, gateway, approval, diff, session, output}`；`gateway → {policy, ledger, tools registry}`；`tools → {policy, workspace}`；`diff → {workspace, policy}`；`session → workspace`；`terminal` 只被 `approval` 与 `output` 在交互 TTY 分支惰性导入。禁止反向依赖：`workspace/policy/tools` 不导入 `runtime`/`cli`；`providers` 不导入 `gateway`/`runtime`；`ledger` 不导入 `gateway`；`demo_cli` 不导入 `coding` 运行时。所有子进程调用只出现在 `workspace`（git 根探测）、`diff`（git 只读）、`tools/command`（白名单命令及进程树终止），且仅新命令路径可达。
+`cli → runtime → {context, providers, gateway, approval, diff, session, output}`；`cli → audit`（仅 `audit` 查询命令）；`gateway → {policy, ledger, tools registry, audit 事件端口}`；`runtime → {context, gateway, providers, ledger, approval, diff, session, audit 事件端口}`；`tools → {policy, workspace}`；`diff → {workspace, policy}`；`session → workspace`；`terminal` 只被 `approval` 与 `output` 在交互 TTY 分支惰性导入。`audit` 只依赖标准库，不导入 `runtime`/`gateway`/`session`；gateway/runtime 只调用 audit 的事件构造/提交接口，不直接写审计文件；`context` 只写 results 归档目录，不写审计文件；`ledger` 不导入 audit 的写文件实现。禁止反向依赖：`workspace/policy/tools` 不导入 `runtime`/`cli`；`providers` 不导入 `gateway`/`runtime`；`ledger` 不导入 `gateway`；`demo_cli` 不导入 `coding` 运行时。所有子进程调用只出现在 `workspace`（git 根探测）、`diff`（git 只读）、`tools/command`（白名单命令及进程树终止），且仅新命令路径可达。
 
 ---
 
@@ -88,14 +98,14 @@ spec 第 12 节延后的 A-08、A-14、A-15、A-18、A-19 按正文 interim 默�
 1. **CLI 解析**：`main` 重配 UTF-8 输出流 → `cli.parse` 按 5.1 规则识别子命令（首位置参数恰为 `exec`/`resume`/`demo` 时按子命令；`--` 后为字面任务）→ 校验选项枚举/取值/互斥（`--full-auto` 仅 `exec`、`resume` 禁新任务、`--json` 仅 `exec`、超时/limit 正数等）。非法参数在**任何副作用之前**返回 4，不读仓库、不读密钥、不建会话。`-h/--help` 在顶层与每个子命令返回 0，不读仓库/密钥/不建会话。`demo` 分支直接进入 1.3 的隔离路径。
 2. **配置校验**：非 demo 命令由 `config` 读取 `--sandbox`（默认 `workspace-write`）、`--model`（默认 `live`）、`--model-timeout`（默认 120）；`live` 模式下校验 `CODEAGENT_LITE_MODEL_API_KEY/NAME/BASE_URL` 与 URL（HTTPS 或 loopback HTTP），缺失/非法返回 1 `invalid_config`，错误只列缺失变量名；`mock` 不读环境变量。此时尚未创建会话或调用模型。
 3. **仓库定位**：`workspace.discover(cwd)` 运行 `git rev-parse --show-toplevel` 得到仓库根；失败/非仓库返回 4 `not_git_repo`（`demo` 不走此步）。`resume` 在此之后定位会话并校验同仓库根（4 类稳定错误）。
-4. **会话创建/恢复与基线采集**：新会话生成 `session_id`（安全字符集），在 `~/.codeagent-lite/sessions/` 以 0700/0600 创建 `<id>.jsonl`，首行写会话头（版本、ID、仓库根、创建时间、模型模式、沙箱、基线状态清单、基线 diff 摘要）。基线由内部只读动作采集：`git status` 清单 + 基线 diff 摘要（敏感省略、截断标记），不审批、不扣工具预算，但记入账本/会话事件。`resume` 读取会话头沿用基线、不重新采集；不恢复会话授权；把未决 `tool_call` 标记取消。
+4. **会话创建/恢复与基线采集**：新会话生成 `session_id`（安全字符集），在 `~/.codeagent-lite/sessions/` 以 0700/0600 创建 `<id>.jsonl`，首行写会话头（版本、ID、仓库根、创建时间、模型模式、沙箱、基线状态清单、基线 diff 摘要）；同时在 `~/.codeagent-lite/audit/` 以 0700/0600 创建独立 `<id>.jsonl` 审计文件并写 `run_started`（会话 JSONL 与审计 JSONL 分开，用 `session_id`+`dispatch_id` 关联）。基线由内部只读动作采集：`git status` 清单 + 基线 diff 摘要（敏感省略、截断标记），不审批、不扣工具预算，但记入账本/会话事件与 `diff_captured` 审计事件。`resume` 读取会话头沿用基线、不重新采集；不恢复会话授权；把未决 `tool_call` 标记取消，并依据审计中“有 executing 无 finished”的记录把对应 `dispatch_id` 标记为结果未知（写 `resumed` 事件，不自动重放）；恢复回执表与审计链。
 5. **交互/一次性准备**：交互/`resume` 要求 TTY，否则 4 `tty_required`；一次性非 TTY 允许运行但审批不可用作为拒绝观察；`exec` 永不提示、不读确认输入。`AGENTS.md` 在会话开始（新会话或 resume）读取仓库根普通 UTF-8 文件，≤32 KiB 截断标记，缺失/非法忽略并记安全诊断，内容只进上下文。
-6. **上下文装配**：`context.build` 将系统约束（含“策略边界不是 OS 沙箱”、工具结果仅作数据）、任务、仓库根、沙箱、工具目录（最后一回合为空）、`AGENTS.md`、历史消息/工具交互、预算剩余按 UTF-8 字节计量装配；硬约束不截断；最近一次完整工具交互必须容纳，旧交互从旧到新丢弃；装不下则**在调用模型和工具之前**停止为 `stopped/context_budget_exceeded`（2）。
+6. **上下文装配**：`context.build` 将系统约束（含“策略边界不是 OS 沙箱”、工具结果仅作数据）、任务、仓库根、沙箱、工具目录（最后一回合为空）、`AGENTS.md`、历史消息/工具交互、预算剩余按 UTF-8 字节计量装配；硬约束不截断；最近一次完整工具交互必须容纳，旧交互从旧到新丢弃（记 `context_dropped` 审计事件）；单个工具观察超过 32 KiB 时由 `context.summarize_and_archive` 生成结构化摘要、脱敏原文归档到 `~/.codeagent-lite/sessions/<session-id>.results/<dispatch_id>.txt`，摘要含归档位置与 `dispatch_id`；装不下则**在调用模型和工具之前**停止为 `stopped/context_budget_exceeded`（2）。
 7. **流式模型调用**：`providers.next` 发出带 `stream: true` 与 `tools` 的请求（`mock` 为进程内脚本）。SSE 分片按 `delta.tool_calls[].index` 累积 `id`、`function.name`、`function.arguments`；每个参数 JSON 完整解析且为对象后才形成 `ToolRequest`；无工具调用时取非空最终答复。每次模型调用消耗一回合；最后一回合只给空工具目录。超时/HTTP/流错误 → `failed/model_error`（1）；截断 JSON/缺 index/name/非法协议 → `failed/invalid_decision`（1）；不重试、不重定向、不回退 mock。
-8. **多工具调用累积与串行处理**：一个回合的多个 `ToolRequest` 按模型给出顺序逐个交给网关；每个调用在**进入网关时**分配 `dispatch_id`（会话内唯一单调），`model_call_id` 仅作关联。单个调用走完整六阶段；写/命令逐个审批；除审批 EOF、`exec` 非终端审批不可用、预算耗尽等终止情形外，全部观察按调用顺序收集后一起回填模型。被拒不影响同轮其他调用。
+8. **多工具调用累积与串行处理**：一个回合的多个 `ToolRequest` 按模型给出顺序逐个交给网关；每个调用在**进入网关时**分配 `dispatch_id`（会话内唯一单调），`model_call_id` 仅作关联。单个调用走完整六阶段，每个实际经过的阶段发 `gateway_decision` 审计事件；幂等阶段先查 `(session_id, dispatch_id)` 再查语义键（`apply_patch` 命中返回已有回执观察，不审批/不执行/不扣费；`run_command` 只记回执不拦截）；写/命令逐个审批并发 `approval`、`budget_charge`、`tool_executing`（先落盘）→ 处理器 → `tool_finished`（后落盘）→ `side_effect_receipt`（适用时）；除审批 EOF、`exec` 非终端审批不可用、预算耗尽等终止情形外，全部观察按调用顺序收集后一起回填模型。被拒不影响同轮其他调用。
 9. **网关管线**：见 3.1。通过则执行处理器并扣费（`executing` 即扣工具调用预算）；返回统一观察信封（成功 `status=ok`，失败 `status=error` + 稳定码；序列化 ≤32 KiB）。`tool_error` 作为观察返回模型，不自动终止；内部未预期异常才 `failed/internal_error`（1）。
 10. **观察回填**：工具观察（含模型可见数据，不含异常原文/密钥）写入会话 `tool_result` 事件并加入历史；同轮所有观察一起作为下一回合模型输入的一部分；`AGENTS.md`/仓库内容只作为数据，不改变策略。
-11. **结束与最终 diff 展示**：模型给出最终答复后（或停止/阻断路径），运行时执行内部只读最终 diff 捕获（不经审批、不扣工具预算、记账本事件）：与基线对比，分离“本次会话改动”（新建未跟踪文件列内容 diff、基线干净而现改动的文件、基线已有改动且继续修改的标注“叠加在基线改动上”）与“会话开始前已存在的改动”（基线状态清单与 diff 摘要）；敏感段省略、二进制摘要、256 KiB 截断标记。捕获失败 → `stopped/diff_unavailable`（2），不得报 `completed`。`completed` 仅表示模型给出最终答复且必要 diff 已捕获，不保证测试通过。人读输出最终答复+diff 到 stdout、进度/诊断到 stderr；`exec --json` 仅输出单个 JSON 对象+换行；按 5.3 映射退出码（交互会话单任务状态记账本，会话继续；进程退出码仅反映会话正常退出）。
+11. **结束、最终 diff 与 Verifier**：模型给出最终答复后（或停止/阻断路径），运行时执行内部只读最终 diff 捕获（不经审批、不扣工具预算、记账本事件，并发 `diff_captured` 审计事件）：与基线对比，分离“本次会话改动”（新建未跟踪文件列内容 diff、基线干净而现改动的文件、基线已有改动且继续修改的标注“叠加在基线改动上”）与“会话开始前已存在的改动”（基线状态清单与 diff 摘要）；敏感段省略、二进制摘要、256 KiB 截断标记。捕获失败 → `stopped/diff_unavailable`（2），不得报 `completed`。捕获成功后运行规则式 Verifier：最终答复无完成声称则 `verifier_result=no_claim`、`completed` 语义不变；有固定完成声称时核对审计证据（最后一次成功 `apply_patch` 之后最后一次测试类 `run_command` 退出码 0 且未超时、最终 diff 已捕获），证据不足或最后一次测试失败 → `stopped/unverified`（2）并输出缺失证据；证据齐全 → `verified` 并正常 `completed`；Verifier 不额外调用模型。人读输出最终答复+diff 到 stdout、进度/诊断/缺失证据说明到 stderr；`exec --json` 仅输出单个 JSON 对象+换行（含 `verifier`、`warnings`）；按 5.3 映射退出码（交互会话单任务状态记账本，会话继续；进程退出码仅反映会话正常退出）。
 
 ### 2.2 四条异常路径
 
@@ -110,6 +120,33 @@ spec 第 12 节延后的 A-08、A-14、A-15、A-18、A-19 按正文 interim 默�
 - 最终 diff 捕获失败 → `stopped/diff_unavailable`（2）。
 
 **D. Ctrl-C 取消**：交互模式捕获 `KeyboardInterrupt`（任务执行中，含审批等待）→ 取消当前任务：不再派发后续工具、终止当前命令进程树（尽力）、把未决审批标记取消、写 `status/interrupted` 事件与账本，回到提示符，会话不退出、进程退出码仍按正常退出（EOF 0）；一次性/`exec` 收到 SIGINT/KeyboardInterrupt → 终态 `interrupted`、退出码 130，不执行后续工具、不自动重试；已发生的文件写入不回滚，由用户用 `git_diff` 核对。交互在提示符按 Ctrl-C 不退出会话。
+
+### 2.3 审计写入点与顺序
+
+```text
+run_started（step=0）
+  └─ step_started(step=N) → model_turn
+       └─ 每个工具请求 dispatch_id：
+            gateway_decision(permission) → gateway_decision(schema) → gateway_decision(idempotency)
+              ├─ 拒绝/语义命中：结束该调用（拒绝不发 executing；命中发 side_effect_receipt replayed=true）
+              └─ 通过 → gateway_decision(budget_precheck)
+                    ├─ 不足：结束（不审批、不执行、不扣费）
+                    └─ 通过 → [需审批] approval → waiting_approval →（决策）→ running
+                          └─ gateway_decision(approval)
+                                └─ 执行阶段：budget_charge → tool_executing【先落盘】
+                                      ├─ 审计写失败/文件被删/尾校验失败：
+                                      │    写/命令 → audit_unavailable（不调用处理器、不扣预算）
+                                      │    只读工具 → 继续执行但输出警告
+                                      └─ 处理器执行
+                                            └─ tool_finished【执行后落盘：duration_ms/exit_code/files_changed/diff_hash】
+                                                  └─ side_effect_receipt（apply_patch 成功/run_command）
+       └─ 回合结束：context_dropped（若发生）
+  └─ 最终 diff：diff_captured（trigger=final_capture）
+       └─ Verifier：verifier_result
+  └─ run_finished（终态/退出码/计数）
+```
+
+规则：`tool_executing` 未成功落盘前不得调用处理器；`tool_finished` 只能在处理器返回后写；崩溃留下的“有 executing 无 finished”由 `resume` 标记结果未知、不自动重放；所有 Run/Step 迁移另发 `state_transition`。
 
 ---
 
@@ -226,6 +263,35 @@ spec 第 12 节延后的 A-08、A-14、A-15、A-18、A-19 按正文 interim 默�
 - **职责边界**：`rich` 仅负责 TTY 下的展示（审批面板、最终答复、两段 diff、进度），不参与策略判断与数据生成；`prompt_toolkit` 仅负责交互输入与按键读取，审批按键解析、作用域判断仍在 `approval.py`（以便内存流测试不依赖真实终端）。非 TTY 一次性命令的审批走普通 `stdin.readline` 或直接不可用，不加载交互组件；`exec` 不读确认输入。
 - **降级**：若交互终端中第三方库导入失败或渲染异常，退化为纯文本输出（仍满足字段与安全要求），不因展示失败改变任务状态或退出码；错误输出仍走 stderr 且不含 traceback。`demo review` 的提示与精确 `yes` 仍由 001 `Confirm` 输出，不经过 002 终端层。
 
+### 3.11 审计事件、哈希链与 fail-closed
+
+- **唯一写入者**：`coding/audit.py` 负责事件构造、规范化序列化、哈希链、append-only 写入、尾部校验、链校验与查询；gateway/runtime 只通过注入的 audit 端口发事件，不直接打开审计文件；`audit` 不导入 runtime/gateway/session。
+- **记录与哈希**：每条记录含 `seq`（会话审计文件内从 1 严格递增）、`ts`（UTC ISO-8601）、`session_id`、`run_id`、`step`、`dispatch_id`（适用时）、`event`、`prev_hash`、`event_hash` 与安全载荷。首条 `prev_hash` 为 64 个 `0`；`event_hash = sha256_hex(prev_hash + canonical_json(record_without_prev_hash_and_event_hash))`，规范化 JSON 键排序、数组保序、无多余空白、UTF-8、`ensure_ascii=False`。校验时逐行重算并核对 `prev_hash`/`seq`，报告首个断裂 `seq`。
+- **事件载荷**：`gateway_decision` 每个实际经过的阶段一条（`stage`/`result`/`code`，拒绝后不再记录后续阶段）；`tool_executing` 含 `tool`/`args_hash`/`target_summary`/`sandbox`；`tool_finished` 含 `duration_ms`/`exit_code`/`timed_out`/`command_kind`/`files_changed`/`diff_hash`/观察字节数/归档标志；`side_effect_receipt` 含语义键、`files_changed`、变更后文件哈希摘要、`replayed`；`diff_captured` 含 `trigger`/`status`/`diff_hash`；`verifier_result` 见 3.14；`state_transition` 记录 Run/Step 每次迁移。字段只含安全信息，不写密钥、原始参数、文件正文、确认输入或异常原文。
+- **写入顺序与失败处理**：`tool_executing` 先落盘成功才调用处理器；`tool_finished` 执行后落盘。审计写入器在会话开始建文件并记录尾部长度/哈希，每次追加前校验文件存在且尾部一致；写入失败、文件被删除、截断或尾校验失败进入降级：写/命令直接返回 `audit_unavailable`（不调用处理器、不扣预算），只读工具可继续但输出警告（stderr 或 JSON `warnings`）。`resume` 遇到有 executing 无 finished 的 `dispatch_id` 标记结果未知，不自动重放，并写 `resumed` 事件。
+- **Run/Step 状态机**：Run 状态 `created/running/waiting_approval/completed/stopped/blocked/failed/interrupted`，终态不迁移；Step 为每个模型回合。运行时把每次迁移（含等待审批进入/返回、中断、停止、失败、完成）发 `state_transition` 审计事件；`run_started`/`run_finished` 记录任务边界与计数。
+- **查询命令**：`cli` 的 `audit` 子命令调用 `audit.py` 的查询接口：事件流（`--json` 单对象 `{version,session_id,events}`）、`--verify`（合法 0；断裂/损坏 1 并给出 `broken_seq`）、`--result <dispatch_id> [--page N]`（按 UTF-8 字节分页，每页内容 ≤32 KiB；JSON 含 `page/total_pages/total_bytes/content`；越界页为空内容退出 0；缺失归档 4）。`audit` 不要求 Git 仓库、不读模型密钥、不建会话/审计文件。
+
+### 3.12 语义幂等键与副作用回执
+
+- **键**：`semantic_key = session_id:tool:sha256(canonical_json(arguments))`，对象键排序、数组保序；与 `dispatch_id` 并存。幂等阶段先按 `(session_id, dispatch_id)` 查派发终态，再对 `apply_patch` 查语义键回执；两者都不使用 `model_call_id`。
+- **回执**：`apply_patch` 成功返回后，网关把语义键、`dispatch_id`、`files_changed` 与变更后文件 SHA-256 写入 ledger 回执表并发 `side_effect_receipt`；同会话同语义键再次提交（含新 `dispatch_id`、对象键重排、`resume` 后）在幂等阶段直接返回已有回执观察（`status=ok`、`data.replayed=true`、原 `files_changed`/文件哈希、`receipt_dispatch_id`），不进入审批/预算/处理器，不重复扣费，并发 `side_effect_receipt`（`replayed=true`）。失败 `apply_patch` 不建回执。
+- **`run_command`**：执行后只记回执（语义键、`dispatch_id`、`exit_code`、`timed_out`），不拦截重复调用；每次调用仍走完整管线并扣预算。只读四工具不建回执。回执表随会话持久化并在 `resume` 恢复，不跨会话共享。
+
+### 3.13 大结果摘要与脱敏归档
+
+- **触发**：工具观察（含信封）按 UTF-8 序列化 >32 KiB 时，由 `context.summarize_and_archive(observation, dispatch_id, session_id)` 处理；≤32 KiB 原样返回、不归档。
+- **摘要**：`status`/`code`、总字节数、总行数、前 10 行、后 10 行、错误行（大小写不敏感匹配 `error`/`fail`/`exception`/`traceback`，最多 20 行）、`truncated=true`、`archive:{dispatch_id,path,bytes}`；摘要序列化 ≤32 KiB，不含密钥。
+- **归档**：先脱敏再写入 `~/.codeagent-lite/sessions/<session-id>.results/<dispatch_id>.txt`（POSIX 目录 0700/文件 0600，Windows 尽力而为）。脱敏规则：环境变量名含 `KEY`/`TOKEN`/`SECRET`/`PASSWORD` 或前缀 `CODEAGENT_`（大小写不敏感）的值替换为 `[REDACTED]`；常见 token 形态（`sk-...`、`Bearer ...`、`ghp_...`、`AKIA...`、`-----BEGIN ... PRIVATE KEY-----` 块等）替换为 `[REDACTED]`。摘要也基于脱敏后内容生成。
+- **取回**：不新增第七个工具；只能通过 `codeagent audit <session-id> --result <dispatch_id> [--page N] [--json]` 分页读取，按 UTF-8 字节切分、不拆多字节字符，每页内容 ≤32 KiB；页码 1 起，越界页返回空内容退出 0，缺失归档返回 4 `audit_result_not_found`。
+
+### 3.14 Verifier 规则证据核对
+
+- **时机**：最终 diff 捕获成功后、`run_finished` 前；规则判定，不调用模型、不做模型自评。最终 diff 捕获失败先按 REQ-15 返回 `stopped/diff_unavailable`，不进入 Verifier 覆盖。
+- **声称识别**：最终答复大小写不敏感匹配固定列表 `测试通过`、`测试全部通过`、`已修复`、`tests pass`、`all tests pass`；不匹配则 `verifier_result=no_claim`，`completed` 语义不变。
+- **证据**：边界为本次 run 最后一次成功 `apply_patch` 的审计 `seq`；无成功 patch 时以 `run_started` 的 `seq` 为界。边界之后必须有至少一次测试类 `run_command`（7.4 中 `python -m unittest`、`python -m pytest`、`pytest`、`npm test`、`cargo test`、`go test`；`git` 只读子命令不算），且最后一次测试类 `run_command` 的 `exit_code=0`、`timed_out=false`；同时 `diff_captured(trigger=final_capture,status=ok)` 存在。
+- **判定与输出**：有声称但缺测试证据 → `stopped/unverified`（2），缺失码 `missing_test_pass`；最后一次测试失败 → `stopped/unverified`（2），`last_test_failed`；缺最终 diff → `diff_not_captured`（正常路径先被 `diff_unavailable` 拦截）。人读输出列出缺失证据说明；`exec --json` 的 `verifier` 对象含 `claim`/`result`/`missing_evidence`。每次运行都发 `verifier_result` 审计事件（安全字段）。
+
 ---
 
 ## 4. 依赖
@@ -252,16 +318,16 @@ spec 第 12 节延后的 A-08、A-14、A-15、A-18、A-19 按正文 interim 默�
 - **完成判据（可运行验证）**：`python -m unittest discover -s tests -p "test_*.py" -v` 全绿且无跳过；顶层与各子命令 `-h/--help` 退出 0 且 fake provider/工具计数 0、会话目录无新增；非法参数（未知命令/选项、缺值、非法枚举、`--model-timeout 0`、`--search-limit 0`、`--full-auto` 用于一次性、`resume` 带新任务）返回 4 且 stderr 无 traceback；`live` 缺三变量返回 1 且只列缺失变量名、不建会话/不调用模型；`exec --model mock --json "..."` 输出单个 JSON 对象且字段齐全、退出码符合 5.3；仓库外返回 4；`codeagent demo`/`codeagent demo review`（管道输入）与 001 golden 逐字节一致；`codeagent-lite`/`python -m codeagent_lite` 行为一致。
 - **依赖**：无前置；交付 CLI/配置/错误码/输出骨架与 demo 适配。
 
-### S2 只读三工具 + `git_diff` + 网关管线 + 账本
+### S2 只读三工具 + `git_diff` + 网关管线 + 账本 + 审计/语义幂等/归档
 
-- **包含 REQ/AC**：REQ-03（六工具注册表、管线顺序、`dispatch_id` 幂等、多调用串行、拒绝不扣费）、REQ-04（默认预算、预检、回合/工具计数核心）、REQ-05、REQ-08、REQ-10（路径/敏感/只读档、跨平台校验核心）、REQ-19（网关/拒绝/幂等/路径/敏感注释）；AC-03、AC-04（核心部分）、AC-05、AC-08、AC-10（只读与路径/敏感部分）。
-- **完成判据**：用注入的脚本化 `MockModel` 与临时 Git 仓库跑：注册表恰为六工具；计数处理器断言阶段顺序、被拒处理器 0 次、预算不变；`call_0` 两轮复用仍是新调用；同 `(session_id, dispatch_id)` 重放不再审批/执行/不扣费；多调用按序、任一被拒不阻断、观察一起返回；`list_files/read_file/search_text/git_diff` 排序/截断/二进制/敏感/`.git`/符号链接逃逸/无 HEAD 仓库/暂存区/未跟踪/外部 diff 禁用全部符合 AC-05/08；单观察序列化 ≤32 KiB；上下文注入小预算验证停止与硬约束不截断。
-- **依赖**：S1（CLI/配置/错误码/输出骨架）。账本与会话暂在内存，S5 落盘。
+- **包含 REQ/AC**：REQ-03（六工具注册表、管线顺序、`dispatch_id` 幂等、语义幂等键、多调用串行、拒绝不扣费）、REQ-04（默认预算、预检、回合/工具计数核心）、REQ-05、REQ-08、REQ-10（路径/敏感/只读档、跨平台校验核心）、REQ-19（网关/拒绝/幂等/路径/敏感注释）、REQ-20（审计事件/哈希链/写入顺序/fail-closed/Run-Step 状态机核心）、REQ-21（语义幂等与回执核心）、REQ-22（摘要+归档部分）；AC-03、AC-04（核心部分）、AC-05、AC-08、AC-10（只读与路径/敏感部分）、AC-20（核心）、AC-21（核心）、AC-22（摘要/归档部分）。
+- **完成判据**：用注入的脚本化 `MockModel` 与临时 Git 仓库跑：注册表恰为六工具；计数处理器断言阶段顺序、被拒处理器 0 次、预算不变；`call_0` 两轮复用仍是新调用；同 `(session_id, dispatch_id)` 重放不再审批/执行/不扣费；多调用按序、任一被拒不阻断、观察一起返回；`list_files/read_file/search_text/git_diff` 排序/截断/二进制/敏感/`.git`/符号链接逃逸/无 HEAD 仓库/暂存区/未跟踪/外部 diff 禁用全部符合 AC-05/08；单观察序列化 ≤32 KiB；上下文注入小预算验证停止与硬约束不截断；r3 增补：`coding/audit.py` 哈希链/篡改定位/安全字段/尾校验/失败 fail-closed；`tool_executing` 先落盘、`tool_finished` 后落盘；审计失败时写/命令 `audit_unavailable`、只读继续并警告；Run/Step 状态迁移全审计；同语义键 `apply_patch` 重复提交返回回执且不重复审批/执行/扣费，`run_command` 只记不拦截，只读工具不建回执；超 32 KiB 观察生成摘要并脱敏归档、截断标记含路径与 `dispatch_id`。T08、T11、T15 按 r3 增补扩展。
+- **依赖**：S1（CLI/配置/错误码/输出骨架）。账本与会话暂在内存，S5 落盘；审计文件 S2 起落盘（独立于会话文件）。
 
-### S3 `apply_patch` + 审批 + 基线 diff 展示
+### S3 `apply_patch` + 审批 + 基线 diff 展示 + Verifier
 
-- **包含 REQ/AC**：REQ-06、REQ-10（`workspace-write` 写边界）、REQ-11（y/a/n/回车/无效键、作用域、EOF、不可用、blocked 判定）、REQ-12（`exec --full-auto` 对写文件、只读不覆盖）、REQ-15（基线采集、两段 diff 展示、`diff_unavailable`、最终 diff 256 KiB、敏感省略）、REQ-19（审批/`--full-auto`/diff 基线脱敏注释）；AC-06、AC-10（写边界部分）、AC-11（自动部分）、AC-12（`--full-auto` 写部分）、AC-15（基线/diff 部分）。
-- **完成判据**：临时仓库验证 update/create、`old_text` 0/多次冲突、父目录/已存在冲突、零写入失败、注入 I/O 失败 `patch_write_failed` 不重试且 `git_diff` 可见部分生效、超时单次；审批内存流测试 `y`/`a`/`n`/回车/无效键/EOF、授权作用域与失效、同轮其他调用继续、`blocked_after_denial`、一次性非 TTY 拒绝观察 vs `exec` 不可用 3；基线已有改动 + 会话新建 + 叠加修改 + 敏感文件场景两段展示正确；`exec --full-auto --sandbox read-only` 仍拒绝；`--full-auto` 用于一次性返回 4。
+- **包含 REQ/AC**：REQ-06、REQ-10（`workspace-write` 写边界）、REQ-11（y/a/n/回车/无效键、作用域、EOF、不可用、blocked 判定）、REQ-12（`exec --full-auto` 对写文件、只读不覆盖）、REQ-15（基线采集、两段 diff 展示、`diff_unavailable`、最终 diff 256 KiB、敏感省略）、REQ-19（审批/`--full-auto`/diff 基线脱敏注释）、REQ-23（Verifier 证据核对）；AC-06、AC-10（写边界部分）、AC-11（自动部分）、AC-12（`--full-auto` 写部分）、AC-15（基线/diff 部分）、AC-23。
+- **完成判据**：临时仓库验证 update/create、`old_text` 0/多次冲突、父目录/已存在冲突、零写入失败、注入 I/O 失败 `patch_write_failed` 不重试且 `git_diff` 可见部分生效、超时单次；审批内存流测试 `y`/`a`/`n`/回车/无效键/EOF、授权作用域与失效、同轮其他调用继续、`blocked_after_denial`、一次性非 TTY 拒绝观察 vs `exec` 不可用 3；基线已有改动 + 会话新建 + 叠加修改 + 敏感文件场景两段展示正确；`exec --full-auto --sandbox read-only` 仍拒绝；`--full-auto` 用于一次性返回 4；r3 增补：最终 diff 捕获发 `diff_captured`；Verifier 在 diff 捕获后规则核对完成声称（固定中英文模式、最后一次 patch 后最后一次测试类 `run_command` 退出码 0 且未超时、diff 已捕获），无证据/测试失败判 `stopped/unverified`（2）并输出缺失证据，有证据正常 `completed`，无声称语义不变，`verifier_result` 记审计，Verifier 不额外调用模型；diff 捕获失败优先 `diff_unavailable`。T24 按 r3 增补扩展。
 - **依赖**：S2（网关/只读工具/账本/路径敏感）。
 
 ### S4 `run_command` + 白名单 + 沙箱三档
@@ -272,8 +338,8 @@ spec 第 12 节延后的 A-08、A-14、A-15、A-18、A-19 按正文 interim 默�
 
 ### S5 会话持久化 + `resume` + `AGENTS.md`
 
-- **包含 REQ/AC**：REQ-13、REQ-14、REQ-02（resume 仓库绑定）、REQ-11（授权不恢复/切换沙箱失效）、REQ-15（会话文件脱敏/权限）、REQ-19（会话恢复/不重放注释）；AC-13、AC-14、AC-11（resume 相关）、AC-02（仓库绑定部分）。
-- **完成判据**：临时 HOME 下生成 `~/.codeagent-lite/sessions/<id>.jsonl`，首行会话头含基线清单/摘要、`seq` 递增、记录 `dispatch_id` 与 `model_call_id`、无 Key/原始确认输入/traceback、POSIX 0700/0600；`resume` 无 ID 选当前仓库最近会话、要求同仓库根、可改 `--sandbox`/`--model`、不支持带新任务；恢复历史/基线/账本、`dispatch_id` 从最大事件续增、历史工具不重放、未决调用取消、授权不恢复；不存在/损坏/仓库不匹配/非法 ID 返回 4 且不追加；`AGENTS.md` 标记进入 mock 模型输入、子目录不加载、缺失正常、超 32 KiB 截断标记、要求越权内容仍被策略拒绝、会话中修改不重读而 resume 重读。
+- **包含 REQ/AC**：REQ-13、REQ-14、REQ-02（resume 仓库绑定）、REQ-11（授权不恢复/切换沙箱失效）、REQ-15（会话文件脱敏/权限）、REQ-19（会话恢复/不重放注释）、REQ-20（resume 未知结果标记/审计链续接）、REQ-21（回执随会话持久化与恢复）；AC-13、AC-14、AC-11（resume 相关）、AC-02（仓库绑定部分）、AC-20（resume 部分）、AC-21（回执恢复部分）。
+- **完成判据**：临时 HOME 下生成 `~/.codeagent-lite/sessions/<id>.jsonl`，首行会话头含基线清单/摘要、`seq` 递增、记录 `dispatch_id` 与 `model_call_id`、无 Key/原始确认输入/traceback、POSIX 0700/0600；`resume` 无 ID 选当前仓库最近会话、要求同仓库根、可改 `--sandbox`/`--model`、不支持带新任务；恢复历史/基线/账本、`dispatch_id` 从最大事件续增、历史工具不重放、未决调用取消、授权不恢复；不存在/损坏/仓库不匹配/非法 ID 返回 4 且不追加；`AGENTS.md` 标记进入 mock 模型输入、子目录不加载、缺失正常、超 32 KiB 截断标记、要求越权内容仍被策略拒绝、会话中修改不重读而 resume 重读；r3 增补：会话 JSONL 与审计 JSONL 分离、权限 0700/0600、以 `session_id`+`dispatch_id` 关联，会话持久化回执事件；`resume` 依据“有 executing 无 finished”标记结果未知、不自动重放，续接审计链并写 `resumed` 事件，恢复回执表且不跨会话。T30、T33 按 r3 增补扩展。
 - **依赖**：S4（六工具/审批/账本完整事件模型）；会话文件事件 schema 在此片统一落盘。
 
 ### S6 真实模型流式接入 + 交互终端
@@ -282,10 +348,10 @@ spec 第 12 节延后的 A-08、A-14、A-15、A-18、A-19 按正文 interim 默�
 - **完成判据**：注入假 HTTP 传输（不联网）流式返回多 tool_calls 分片与最终答复：断言 `stream=true`、工具目录六工具、按 index 累积、参数 JSON 完整后才进网关、`call_0` 复用不被误判；超时/HTTP 错/截断流分别 `model_error`/`invalid_decision`，无重试/无重定向/无 mock 回退；密钥不出现在输出/会话/日志；`live` 缺变量与 URL 非法返回 1；交互 TTY 显示 y/a/n 提示与面板、Ctrl-C 取消当前任务回提示符且会话不退出、一次性/`exec` Ctrl-C 130 `interrupted`；非 TTY 与 `--json` 不加载 `rich`/`prompt_toolkit`（导入钩子断言）。真实服务验证仅人工/`integration/` 脚本，默认测试不发现。
 - **依赖**：S5（会话持久化以记录流式多调用与中断）。
 
-### S7 评测集（10–20 个迷你仓库任务）+ 打包分发（pipx）
+### S7 评测集（10–20 个迷你仓库任务）+ 打包分发（pipx）+ 审计查询命令
 
-- **包含 REQ/AC**：REQ-17（打包/入口/依赖下限校验）、REQ-18（非目标清单审计）、REQ-19（注释抽查工具化/人工清单）、REQ-16（安装后旧入口兼容）；AC-17、AC-18、AC-19（人工抽查支撑）。
-- **完成判据**：`integration/` 下提供 10–20 个迷你 Git 仓库夹具与任务清单（覆盖只读排查、修复测试、多文件补丁、拒绝危险操作、拒绝审批、resume、预算/上下文停止、敏感文件、`--full-auto`、`--json` 等），离线模式用脚本化 mock 可重复通过并校验退出码/状态/账本/diff 分档；可选真实模型运行脚本独立于默认测试；`pipx install .`/构建安装验收（由 `integration/install_cli.py` 扩展或新增脚本）验证 `codeagent`/`codeagent-lite` 入口、`requires-python`、依赖集合与下限；README 分发与 pipx 说明、留存/非 OS 沙箱声明核对；默认测试仍离线零费用。
+- **包含 REQ/AC**：REQ-17（打包/入口/依赖下限校验）、REQ-18（非目标清单审计）、REQ-19（注释抽查工具化/人工清单）、REQ-16（安装后旧入口兼容）、REQ-20（`audit` 命令事件流/`--verify`）、REQ-22（`audit --result` 分页取回）；AC-17、AC-18、AC-19（人工抽查支撑）、AC-20（查询部分）、AC-22（分页取回部分）。
+- **完成判据**：`integration/` 下提供 10–20 个迷你 Git 仓库夹具与任务清单（覆盖只读排查、修复测试、多文件补丁、拒绝危险操作、拒绝审批、resume、预算/上下文停止、敏感文件、`--full-auto`、`--json` 等），离线模式用脚本化 mock 可重复通过并校验退出码/状态/账本/diff 分档；可选真实模型运行脚本独立于默认测试；`pipx install .`/构建安装验收（由 `integration/install_cli.py` 扩展或新增脚本）验证 `codeagent`/`codeagent-lite` 入口、`requires-python`、依赖集合与下限；README 分发与 pipx 说明、留存/非 OS 沙箱声明核对；默认测试仍离线零费用；r3 增补：新增 T43 实现 `codeagent audit <session-id> [--json] [--verify] [--result <dispatch_id> [--page N]]`，不要求 Git 仓库/不读模型密钥/不建会话，`--verify` 断裂退出 1 并指出断裂 `seq`，`--result` 每页 ≤32 KiB、UTF-8 安全、越界空页退出 0、缺失归档返回 4。
 - **依赖**：S1–S6 全部功能；不改变前面切片语义。
 
 ---
@@ -315,6 +381,10 @@ spec 第 12 节延后的 A-08、A-14、A-15、A-18、A-19 按正文 interim 默�
 | AC-17 | 读取 `pyproject.toml` 校验依赖集合/下限/`requires-python`；默认测试离线不构建 | — | Windows/Linux × 3.11/3.12 CI 记录 |
 | AC-18 | 工具/命令表/依赖表/子进程调用清单静态审计；无 `git commit/push`、无新命令搜索 | 人工逐项审查非目标 | — |
 | AC-19 | — | 抽查关键路径中文“为什么”注释与实现一致性 | — |
+| AC-20 | 审计文件分离/append-only、事件分类、哈希链与篡改定位、安全字段、写入顺序、fail-closed、Run/Step 状态机、审计查询流/`--verify` | — | — |
+| AC-21 | 语义键规范化、重复 `apply_patch` 返回回执且只改一次、`run_command` 只记不拦截、只读无回执、失败不建回执、恢复回执不跨会话 | — | — |
+| AC-22 | >32 KiB 摘要+脱敏归档、环境值/token 脱敏、截断标记、六工具不变、`audit --result` 分页/越界/缺失 | — | — |
+| AC-23 | 无声称不变、有证据 completed、缺证据/测试失败/顺序错/非测试命令 unverified 2、模式识别、`verifier_result` 审计、无额外模型调用 | — | — |
 
 ### 6.2 注入与离线保证
 
@@ -344,6 +414,14 @@ spec 第 12 节延后的 A-08、A-14、A-15、A-18、A-19 按正文 interim 默�
 - **检测时点**：**S1 引入 golden 逐字节比较**（REQ-16/AC-16），之后每个切片的完成判据都包含该测试，且 CI/本地默认测试均运行。
 - **检测内容**：`codeagent demo`、`codeagent demo review`（含管道输入拒绝退出 3）、`codeagent-lite demo`、`python -m codeagent_lite demo` 的 stdout、stderr、运行时退出码与 001 基线逐字节比较；参数合法路径要求 0/1/2/3 表不变；`demo` 无工作区/会话目录/子进程/网络副作用（计数/目录断言）。
 - **防绕过**：golden 文件在 S1 从 001 当前实现生成后冻结，后续切片不得修改 golden 或断言；任何差异先定位是分派层还是 001 模块被改，回退到上一可用提交；参数非法返回 4 与 `demo -h` 作为明确新增行为单独测试，不混入 golden 冻结路径。
+
+### 7.3 r3 新增风险与回退
+
+- **审计写入失败/被删除**：审计模块作为写/命令执行前的强制关卡；写入失败或尾部校验不匹配直接 `audit_unavailable`，不允许“先执行再补审计”。测试注入失败与删除文件场景；若实现无法可靠检测删除，回退该切片提交，不以放宽 fail-closed 换取通过。
+- **哈希链/查询兼容**：事件字段与规范化序列化固定，任何字段变动都要同步 spec/tests；`audit --verify` 必须只读、不修复文件；损坏审计不自动截断或重写。
+- **语义幂等误拦截**：仅对 `apply_patch` 成功回执拦截，`run_command` 不拦截，只读工具不建回执；规范化序列化对象键排序、数组保序；回执不跨会话。若出现误拦截，回退语义幂等检查而不是放开写操作。
+- **归档脱敏漏检**：归档前统一脱敏环境变量敏感值与常见 token 形态，摘要基于脱敏结果；测试植入多种哨兵；发现泄漏即阻断该切片，不删除脱敏规则。
+- **Verifier 误判**：规则固定、证据只取本次 run 审计事件，按 `seq` 核对最后一次 patch 之后的最后一次测试类 `run_command`；缺失证据判 `unverified` 而非放行；diff 捕获失败优先 `diff_unavailable`。任何放宽需同步 spec/AC-23 并重新审核。
 
 ---
 
@@ -392,3 +470,15 @@ spec 第 12 节延后的 A-08、A-14、A-15、A-18、A-19 按正文 interim 默�
 13. **`resume` 的 `--model` 覆盖语义**：`resume --model live` 在缺环境变量时是否在加载会话后、调用模型前返回 1 `invalid_config`（且不损坏会话）？计划按此实现，请确认。
 14. **交互 Ctrl-C 的退出码**：交互模式任务中 Ctrl-C 仅取消任务回到提示符（进程最终按 EOF 0）；提示符处 Ctrl-C 是否忽略/清行而不退出？计划按“提示符 Ctrl-C 不退出、EOF 退出 0”，请确认。
 15. **`demo` 参数非法返回 4 的实现边界**：计划通过 `demo_cli` 前置校验实现，不改 001 `run` 内部逻辑；`--help` 作为新增行为返回 0（不进入 001 `parser`）。请确认不要求改动 001 冻结文件内部实现。
+
+---
+
+## 10. r3 变更清单
+
+- 基线从 `coding-client-02-r2` 升为 `coding-client-02-r3`；只更新 002 四份文档，不改代码与 S1 行为。
+- 第 0.3 节记录 r3 增补口径（不移植服务端形态、审计 fail-closed、32 KiB 摘要+归档、语义幂等、Verifier、切片归属）。
+- 模块表新增 `coding/audit.py`，扩展 `gateway`/`ledger`/`context`/`runtime`/`session`/`output`/`errors`/`cli` 职责与依赖方向：gateway/runtime 只发审计事件，不直接写文件；audit 不依赖 runtime。
+- 数据流补充会话/审计文件分离、摘要归档、网关审计与 Verifier；新增 2.3 审计写入点与顺序（`tool_executing` 先落盘、`tool_finished` 后落盘）。
+- 新增 3.11 审计与哈希链、3.12 语义幂等与回执、3.13 摘要与归档、3.14 Verifier。
+- 切片归属：审计事件/哈希链与语义幂等随 S2（T08/T11 扩展）；归档随 S2 上下文（T15 扩展）；Verifier 随 S3（T24 扩展）；会话/恢复配合 T30/T33 扩展；`audit` 查询命令新增为 S7 任务 T43。
+- AC 映射表补充 AC-20 至 AC-23；风险与回退补充 7.3；待确认清单仍按 spec 第 12 节与第 9 节既有条目执行。

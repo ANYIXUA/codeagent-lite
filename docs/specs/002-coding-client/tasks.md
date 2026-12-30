@@ -1,9 +1,9 @@
 # CodeAgent 002 · 任务拆分
 
-基线：`coding-client-02-r2`（来源：`docs/specs/002-coding-client/spec.md`）
+基线：`coding-client-02-r3`（来源：`docs/specs/002-coding-client/spec.md`）
 计划来源：`docs/specs/002-coding-client/plan.md`
 范围：只拆任务，不写实现代码，不修改 spec/plan。
-任务总数：42（T01–T42）。
+任务总数：43（T01–T43）。r3 不重编号 T01–T42；S1 任务 T01–T07 保持不变；扩展 T08、T11、T15、T24、T30、T33，并新增 S7 任务 T43。
 
 ## 执行口径
 
@@ -14,6 +14,13 @@
 - 关键路径中文注释只写“为什么”，不得写与实现不符的安全承诺（REQ-19）；每个任务点名需要注释的路径。
 - 本轮新增约束已写入对应任务：`git show` 只放行 `--stat/--name-only/--no-patch`（T25/T28）；基线只存状态清单、摘要与按文件内容哈希，`--json` 的 `diff.baseline` 不输出 diff 全文（T23/T24/T30）；`apply_patch` 所有沙箱只写工作区内，`danger-full-access` 只解除读与命令的路径边界（T09/T18/T28）；`__main__` 与 `coding` 包全程函数内惰性导入，`dispatch_id` 只由 ledger 分配（T06/T08/T11/T33）。
 - plan 第 9 节待确认事项按已定口径执行：会话 ID 为时间前缀+随机串，`resume` 最近按 `created_at`；成功工具调用指观察 `status=ok`（`run_command` 非零退出码算成功，`tool_error`/`patch_write_failed` 不算）；会话文件允许记录结构化 `arguments` 与模型可见 `tool_result`，安全账本视图不含原始参数；依赖下限 `httpx>=0.27`、`rich>=13.7`、`prompt_toolkit>=3.0.43`；Windows 进程树用 `taskkill /T /F`，`npm.cmd` 按 plan 3.9 启动，S4 含 Windows 真机验证；交互提示符 Ctrl-C 不退出、EOF 退出 0；`resume --model live` 缺变量在加载会话后返回 1 且不损坏会话。
+
+### r3 增补执行口径
+
+- 本轮只改 002 四份文档，不写代码、不改 S1 已实现行为、不进入 S2；工具注册表仍恰好六个，`audit` 是 CLI 命令不是工具。
+- 审计事件与哈希链、语义幂等随 S2（T08/T11 扩展）；超 32 KiB 摘要与归档随 S2 上下文（T15 扩展）；Verifier 随 S3（T24 扩展）；会话/审计分离与回执持久化随 T30 扩展，`resume` 未知结果/回执恢复/审计链续接随 T33 扩展；`audit` 查询命令新增为 S7 任务 T43。
+- 每个扩展任务列出的新增失败测试名与 `tests.md` 的 TEST-20-* 至 TEST-23-* 完全一致；覆盖的 REQ/AC 与 AC→任务覆盖表同步；S1 任务 T01–T07 的正文不改。
+- 审计字段只含安全信息；`tool_executing` 先落盘、`tool_finished` 后落盘；审计失败写/命令 fail-closed（`audit_unavailable`），只读继续并警告；Verifier 规则判定、不额外调用模型。
 
 ### 已知冲突与迁移边界
 
@@ -125,6 +132,15 @@
 - **提交**：`git commit -m "T08 实现账本预算计数与 dispatch_id 分配"`，不 push。
 - **中文注释路径（REQ-19）**：`codeagent_lite/coding/ledger.py` 说明为何 `executing` 即扣费（含超时/失败）、为何拒绝/取消/不可用/重放不扣费、为何恢复从最大 `dispatch_id` 续增不得复用、为何 `dispatch_id` 只归 ledger。
 
+**r3 增补（REQ-20、REQ-21；AC-20、AC-21；S2）**
+
+- **范围增补**：实现 `coding/audit.py` 的事件构造、规范化序列化、哈希链、append-only 写入与尾校验、链校验函数；`coding/ledger.py` 增加语义幂等键 `session_id:tool:sha256(canonical_json(arguments))` 与副作用回执表（`apply_patch` 成功回执含 `files_changed` 与变更后文件哈希；`run_command` 只记不拦截；只读工具不建回执），支持 `restore` 恢复回执。`audit` 不依赖 runtime/gateway/session，gateway/runtime 只发审计事件、不直接写文件。
+- **涉及文件增补**：新建 `codeagent_lite/coding/audit.py`、`tests/test_coding_audit.py`；修改 `codeagent_lite/coding/ledger.py`、`tests/test_coding_ledger.py`。
+- **新增失败测试**：`tests/test_coding_audit.py::test_audit_record_fields_canonical_serialization_and_hash_chain`（TEST-20-02）、`::test_audit_verify_function_detects_tampered_middle_line_and_reports_seq`（TEST-20-03）、`::test_audit_records_only_safe_fields_no_secrets_raw_args_content_or_exception`（TEST-20-12）；`tests/test_coding_ledger.py::test_semantic_key_is_session_tool_and_canonical_args_sha256`（TEST-21-01）。预期红：模块缺失，或哈希链/篡改定位/安全字段/语义键断言失败。
+- **最小实现增补**：规范化 JSON（对象键排序、数组保序、无多余空白、UTF-8、`ensure_ascii=False`）；`event_hash = sha256_hex(prev_hash + canonical_json(record_without_prev_hash_and_event_hash))`，首条 `prev_hash` 为 64 个 `0`，`seq` 严格递增；审计字段白名单拒绝/剔除密钥、原始参数、文件正文、确认输入、异常原文；语义键对象键排序、数组保序；回执记录语义键、`dispatch_id`、`files_changed`、文件 SHA-256。
+- **完成判据增补**：新增测试全绿；篡改中间行能定位首个断裂 `seq`；审计记录无敏感哨兵；语义键对对象键顺序不敏感、对数组顺序敏感；回执表恢复从会话事件续接。
+- **中文注释路径增补**：`codeagent_lite/coding/audit.py` 说明为何 append-only、为何哈希链包含 `prev_hash` 与规范化序列化、为何只写安全字段、为何尾校验失败要 fail-closed；`coding/ledger.py` 说明为何语义键与 `dispatch_id` 并存、为何只对 `apply_patch` 成功建回执。
+
 ### T09 路径、敏感文件、二进制与三档沙箱策略（S2）
 
 1. **目标与所属切片**：集中实现路径规范化/真实路径/符号链接/大小写/盘符/UNC 校验、敏感文件清单、二进制判定与三档 × 六工具权限矩阵。
@@ -160,6 +176,15 @@
 - **依赖/并行**：依赖 T08、T09、T10。
 - **提交**：`git commit -m "T11 实现网关六阶段管线幂等与预算预检"`，不 push。
 - **中文注释路径（REQ-19）**：`codeagent_lite/coding/gateway.py` 覆盖六阶段顺序、拒绝不扣预算、`dispatch_id` 由 ledger 分配与 `(session_id,dispatch_id)` 幂等、`model_call_id` 不作幂等依据、预算预检在审批前、恢复不重放、处理器引用只交网关。
+
+**r3 增补（REQ-20、REQ-21；AC-20、AC-21；S2）**
+
+- **范围增补**：网关按阶段发 `gateway_decision`（每阶段 `stage`/`result`/`code`）、`approval`、`budget_charge`、`tool_executing`、`tool_finished`、`side_effect_receipt` 审计事件；`tool_executing` 落盘成功后才调用处理器，`tool_finished` 执行后落盘；审计写入失败或审计文件被删除/尾校验失败时写/命令 fail-closed 返回 `audit_unavailable`（不执行、不扣预算），只读工具可继续并在输出警告；幂等阶段先查 `(session_id, dispatch_id)` 再查语义键，`apply_patch` 同语义键命中返回已有回执观察、不重复审批/执行/扣费；`run_command` 只记回执不拦截；只读工具不建回执；运行时实现 Run/Step 状态机（`created/running/waiting_approval/completed/stopped/blocked/failed/interrupted`，step 为每个模型回合），所有状态迁移发 `state_transition` 审计事件。
+- **涉及文件增补**：修改 `codeagent_lite/coding/gateway.py`、`codeagent_lite/coding/runtime.py`、`codeagent_lite/coding/errors.py`、`tests/test_coding_gateway.py`；新建 `tests/test_coding_audit_runtime.py`、`tests/test_coding_semantic_idempotency.py`。
+- **新增失败测试**：`tests/test_coding_audit_runtime.py::test_audit_write_failure_fail_closed_denies_write_and_command_audit_unavailable`（TEST-20-04）、`::test_audit_failure_allows_readonly_with_warning_in_output`（TEST-20-05）、`::test_deleted_audit_file_then_write_or_command_refused_audit_unavailable`（TEST-20-06）、`::test_tool_executing_persisted_before_handler_and_finished_after_with_safe_fields`（TEST-20-07）、`::test_run_step_state_machine_transitions_all_logged_as_audit_events`（TEST-20-09）；`tests/test_coding_semantic_idempotency.py::test_duplicate_apply_patch_returns_receipt_without_reapproval_reexecute_or_charge_and_file_changed_once`（TEST-21-02）、`::test_same_patch_with_reordered_object_keys_hits_same_semantic_receipt`（TEST-21-03）、`::test_duplicate_patch_with_new_dispatch_id_still_hits_semantic_receipt`（TEST-21-04）、`::test_run_command_records_receipt_but_never_short_circuits_rerun`（TEST-21-05）、`::test_readonly_tools_create_no_side_effect_receipt`（TEST-21-06）、`::test_failed_apply_patch_records_no_receipt_and_can_retry`（TEST-21-07）、`::test_side_effect_receipt_audit_event_contains_only_safe_fields`（TEST-21-09）。预期红：审计事件缺失/顺序错误/fail-closed 未拒绝/重复 patch 再次执行或扣费/状态迁移未审计。
+- **最小实现增补**：网关注入 audit 端口（测试可注入失败 sink，生产不设后门）；执行前先写 `tool_executing`，处理器返回后写 `tool_finished`（耗时、`exit_code`、`timed_out`、`command_kind`、`files_changed`、`diff_hash`、观察字节数、归档标志）；审计降级时对 `apply_patch`/`run_command` 返回 `audit_unavailable`，只读工具继续并输出 `audit_unavailable` 警告；语义键命中在审批/预算前返回回执观察并写 `side_effect_receipt`（`replayed=true`）；运行时维护 Run/Step 状态迁移并逐次写 `state_transition`。
+- **完成判据增补**：新增测试全绿；审计失败/文件被删时写/命令处理器调用 0 次且预算不增，只读工具执行且输出含警告；`tool_executing` 的 `seq` 早于处理器执行、`tool_finished` 晚于执行；重复 `apply_patch` 处理器只执行一次、文件只改一次、不重复审批/扣费；`run_command` 重复调用均执行并各记回执；Run/Step 迁移全部有审计事件。
+- **中文注释路径增补**：`coding/gateway.py` 说明为何 `executing` 先落盘、`finished` 后落盘，为何审计失败写/命令 fail-closed 而只读可继续，为何语义键命中在审批/预算前返回回执；`coding/runtime.py` 说明 Run/Step 状态机与 `state_transition` 的原因。
 
 ### T12 `list_files` 与 `read_file`（S2）
 
@@ -208,6 +233,15 @@
 - **依赖/并行**：依赖 T10；可与 T12、T14 并行。
 - **提交**：`git commit -m "T15 实现上下文装配与字节预算停止"`，不 push。
 - **中文注释路径（REQ-19）**：`codeagent_lite/coding/context.py` 说明为何硬约束不截断、为何最近一次完整工具交互必须可容纳、为何旧交互从旧到新丢弃、`AGENTS.md` 只影响建议不改变策略。
+
+**r3 增补（REQ-22；AC-22；S2）**
+
+- **范围增补**：实现超 32 KiB 工具观察的结构化摘要与脱敏归档：摘要含 `status`/`code`、总字节数、总行数、前 10 行、后 10 行、错误行（大小写不敏感匹配 `error`/`fail`/`exception`/`traceback`，最多 20 行）、`truncated=true`、`archive:{dispatch_id,path,bytes}`，摘要含信封序列化 ≤32 KiB；归档前脱敏环境变量敏感值（变量名含 `KEY`/`TOKEN`/`SECRET`/`PASSWORD` 或前缀 `CODEAGENT_`）与常见 token 形态（`sk-...`、`Bearer ...`、`ghp_...`、`AKIA...`、`-----BEGIN ... PRIVATE KEY-----` 块等）为 `[REDACTED]`，写入 `~/.codeagent-lite/sessions/<session-id>.results/<dispatch_id>.txt`（POSIX 0700/0600）；≤32 KiB 不归档；截断标记注明归档位置与 `dispatch_id`；不新增第七个工具。
+- **涉及文件增补**：修改 `codeagent_lite/coding/context.py`、`codeagent_lite/coding/tools/common.py`、`tests/test_coding_context.py`；新建 `tests/test_coding_archive.py`。
+- **新增失败测试**：`tests/test_coding_archive.py::test_observation_over_32kib_returns_structured_summary_with_archive_marker`（TEST-22-01）、`::test_archive_file_written_redacted_under_results_with_dispatch_id_name`（TEST-22-02）、`::test_archive_redacts_env_var_values_and_common_token_shapes_before_write`（TEST-22-03）、`::test_summary_has_status_counts_head_tail_error_lines_and_no_secrets`（TEST-22-04）、`::test_archive_permissions_0700_0600_and_registry_still_exactly_six_tools`（TEST-22-05）、`::test_truncation_marker_includes_archive_location_and_dispatch_id`（TEST-22-09）、`::test_observation_at_or_below_32kib_is_not_archived_and_marker_absent`（TEST-22-10）。预期红：仍返回截断原文/未归档/脱敏缺失/标记缺路径或 `dispatch_id`/工具数变化。
+- **最小实现增补**：`context.summarize_and_archive(observation, dispatch_id, session_id)` 按 UTF-8 序列化判断阈值；先脱敏再归档并基于脱敏内容生成摘要；归档文件与目录权限；摘要保留原 `status`/`code` 与截断标记；工具层信封与上下文层共用该处理，保证进入上下文与写入会话的观察 ≤32 KiB。
+- **完成判据增补**：新增测试全绿；>32 KiB 观察含结构化摘要与归档标记、归档文件存在且脱敏；≤32 KiB 不产生归档；工具目录仍恰为六个；摘要/归档无敏感哨兵。
+- **中文注释路径增补**：`coding/context.py` 说明为何超 32 KiB 用摘要而非原文、为何归档前必须脱敏、为何归档位置与 `dispatch_id` 写入标记、为何不新增工具。
 
 ### T16 运行时多工具循环、拒绝隔离与内部异常（S2）
 
@@ -321,6 +355,15 @@
 - **提交**：`git commit -m "T24 实现最终 diff 捕获与两段展示"`，不 push。
 - **中文注释路径（REQ-19）**：`codeagent_lite/coding/diff.py`、`coding/output.py` 说明为何内部捕获不审批/不扣工具预算但必须记账、为何基线不输出全文、为何捕获失败不得报 `completed`、为何敏感段两段均省略。
 
+**r3 增补（REQ-23、REQ-20；AC-23；S3）**
+
+- **范围增补**：最终 diff 捕获成功后写 `diff_captured`（`trigger=final_capture`、`status`、`files_changed`、`diff_hash`、`truncated`、`omitted_sensitive`）；在 `run_finished` 前执行规则式 Verifier：最终答复匹配固定完成声称（`测试通过`、`测试全部通过`、`已修复`、`tests pass`、`all tests pass`，大小写不敏感）时，以本次 run 最后一次成功 `apply_patch` 的审计 `seq` 为界（无成功 patch 时以 `run_started` 为界），核对边界之后最后一次测试类 `run_command`（7.4 中 `python -m unittest`/`python -m pytest`/`pytest`/`npm test`/`cargo test`/`go test`；`git` 只读子命令不算）`exit_code=0` 且 `timed_out=false`，且最终 diff 已捕获；无声称 `verifier_result=no_claim`、`completed` 语义不变；有声称但缺证据/最后一次测试失败 → `stopped/unverified`（2）并输出缺失证据；证据齐全 → `verified` 正常 `completed`；`diff_captured` 失败仍优先 `stopped/diff_unavailable`；Verifier 不额外调用模型；每次运行写 `verifier_result` 审计事件，`exec --json` 增加 `verifier` 对象。
+- **涉及文件增补**：修改 `codeagent_lite/coding/runtime.py`、`codeagent_lite/coding/output.py`、`codeagent_lite/coding/cli.py`、`codeagent_lite/coding/diff.py`、`tests/test_coding_final_diff.py`；新建 `tests/test_coding_verifier.py`。
+- **新增失败测试**：`tests/test_coding_verifier.py::test_no_completion_claim_completed_semantics_unchanged`（TEST-23-01）、`::test_claim_with_patch_then_passing_test_and_captured_diff_completes`（TEST-23-02）、`::test_claim_without_run_command_stops_unverified_2_and_lists_missing_evidence`（TEST-23-03）、`::test_claim_with_last_test_failed_stops_unverified_2`（TEST-23-04）、`::test_claim_with_passing_test_before_last_patch_stops_unverified_2`（TEST-23-05）、`::test_claim_with_git_status_exit_zero_is_not_test_evidence`（TEST-23-06）、`::test_claim_patterns_chinese_english_case_insensitive_detected`（TEST-23-07）、`::test_verifier_result_audit_event_recorded_for_no_claim_verified_unverified`（TEST-23-08）、`::test_diff_capture_failure_precedes_verifier_and_stops_diff_unavailable_2`（TEST-23-09）、`::test_verifier_is_rule_based_no_extra_model_call`（TEST-23-10）、`::test_claim_without_patch_requires_passing_test_after_run_start`（TEST-23-11）。预期红：有声称仍直接 `completed`/证据顺序未按 `seq`/非测试命令被当证据/缺 `verifier_result`/额外调用模型。
+- **最小实现增补**：运行时按审计事件顺序计算证据边界与最后一次测试结果；判定结果映射终态与退出码（`unverified` 为 `stopped`、2）；输出缺失证据稳定码与可读说明；`verifier_result` 写审计；保持 `diff_unavailable` 优先；不调用模型、不依赖模型自评。
+- **完成判据增补**：新增测试全绿；无声称 `completed` 不变；有证据 `completed`；无证据/最后一次失败/顺序错/非测试命令均 `stopped/unverified`（2）且输出列明缺失证据；`verifier_result` 在三种结果下均有安全审计事件；模型调用次数不增加。
+- **中文注释路径增补**：`coding/runtime.py` 说明 Verifier 为何规则判定不靠模型自评、为何以最后一次成功 patch 的审计 `seq` 为界、为何只认测试类 `run_command`、为何缺证据判 `unverified`；`coding/output.py` 说明缺失证据输出与 JSON `verifier` 字段。
+
 ---
 
 ## S4 · `run_command` + 白名单 + 沙箱三档
@@ -401,6 +444,15 @@
 - **提交**：`git commit -m "T30 实现会话 JSONL 写入与脱敏"`，不 push。
 - **中文注释路径（REQ-19）**：`codeagent_lite/coding/session.py` 说明为何追加不覆盖、`seq`/`dispatch_id` 单调、为何不写密钥/原始确认输入/traceback、为何基线只存摘要与哈希不存全文、为何 POSIX 0700/0600 且不自动清理/加密。
 
+**r3 增补（REQ-20、REQ-21；AC-20、AC-21；S5）**
+
+- **范围增补**：会话 JSONL 与审计 JSONL 分离：会话写 `~/.codeagent-lite/sessions/<id>.jsonl`，审计写 `~/.codeagent-lite/audit/<id>.jsonl`，以 `session_id`+`dispatch_id` 关联，互不写入对方内容；两者权限均为 POSIX 0700/0600（Windows 尽力而为）；会话事件持久化副作用回执（语义键、`files_changed`、变更后文件哈希、`dispatch_id`，不含原始参数/文件正文）供 `resume` 恢复；审计文件不写密钥、原始参数、文件正文、确认输入、异常原文；事件类型覆盖 REQ-20 必需分类。
+- **涉及文件增补**：修改 `codeagent_lite/coding/session.py`、`tests/test_coding_session.py`；修改 `codeagent_lite/coding/audit.py`（审计文件权限/路径与会话关联）。
+- **新增失败测试**：`tests/test_coding_session.py::test_audit_file_separate_from_session_append_only_and_events_cover_required_categories`（TEST-20-01）、`::test_session_persists_receipts_for_resume_without_raw_arguments`（TEST-21-10）。预期红：会话/审计混写、审计缺必需事件分类、回执未持久化或含原始参数、权限不符。
+- **最小实现增补**：会话与审计分别创建/追加；会话记录回执事件安全字段；审计事件字段白名单；POSIX 权限设置；不自动清理/加密。
+- **完成判据增补**：新增测试全绿；两个文件独立存在且按 `session_id`+`dispatch_id` 可关联；审计事件分类齐全；回执可恢复且会话文件无原始参数/密钥。
+- **中文注释路径增补**：`coding/session.py` 说明为何会话与审计分离、为何回执只存哈希与安全字段、为何权限 0700/0600。
+
 ### T31 会话加载、损坏检测与四类定位错误（S5）
 
 1. **目标与所属切片**：实现严格逐行解析与 `session_not_found`/`session_corrupt`/`session_repo_mismatch`/非法 ID 返回 4，损坏不截断、不继续追加。
@@ -436,6 +488,15 @@
 - **依赖/并行**：依赖 T32。
 - **提交**：`git commit -m "T33 实现 resume 恢复语义与不重放"`，不 push。
 - **中文注释路径（REQ-19）**：`codeagent_lite/coding/session.py`、`coding/ledger.py`、`coding/runtime.py`、`coding/approval.py` 说明为何恢复不重放历史工具、为何未决调用只标记取消、为何 `dispatch_id` 从最大事件续增不得复用、为何授权不跨 resume/沙箱切换。
+
+**r3 增补（REQ-20、REQ-21；AC-20、AC-21；S5）**
+
+- **范围增补**：`resume` 读取审计文件并续接哈希链（`prev_hash` 取上一条 `event_hash`，`seq` 续增），写 `resumed` 事件；对审计中“有 `tool_executing` 无 `tool_finished`”的 `dispatch_id` 标记结果未知（`resumed.unknown_dispatch_ids` 与会话/账本安全标记），不自动重放、不调用处理器；恢复副作用回执表，同会话同语义键 `apply_patch` 命中已有回执不执行，语义键含 `session_id` 不跨会话；审计文件缺失/损坏按 fail-closed 处理写/命令（`audit_unavailable`）并不自动修复。
+- **涉及文件增补**：修改 `codeagent_lite/coding/runtime.py`、`codeagent_lite/coding/session.py`、`codeagent_lite/coding/ledger.py`、`codeagent_lite/coding/audit.py`、`tests/test_coding_resume_restore.py`。
+- **新增失败测试**：`tests/test_coding_resume_restore.py::test_crash_between_executing_and_finished_marks_unknown_on_resume_without_replay`（TEST-20-08）、`::test_receipt_table_restored_on_resume_same_session_only`（TEST-21-08）。预期红：恢复后重放未知调用/未标记未知/回执未恢复或跨会话误命中/审计链断裂。
+- **最小实现增补**：`SessionStore.load` 返回历史/基线/最大 `dispatch_id`/未决调用/回执；`AuditWriter` 以已有尾哈希续写；`resumed` 事件列 `unknown_dispatch_ids`；未决 executing 调用只标记未知不执行；回执按 `session_id` 隔离恢复。
+- **完成判据增补**：新增测试全绿；恢复期间处理器调用 0 次；未知 `dispatch_id` 被标记且不重放；同会话回执命中、不同会话不命中；审计链续接可通过 `--verify`。
+- **中文注释路径增补**：`coding/runtime.py`、`coding/audit.py`、`coding/session.py` 说明为何未知结果只标记不重放、为何审计链续接、为何回执不跨会话。
 
 ### T34 `AGENTS.md` 加载与上下文隔离（S5）
 
@@ -553,6 +614,18 @@
 - **提交**：`git commit -m "T42 增加真实流式模型集成脚本"`，不 push。
 - **中文注释路径（REQ-19）**：脚本注释说明为何真实服务验证不得进入默认测试、为何失败不回退 mock/不重试/不泄漏密钥与响应正文。
 
+### T43 审计查询命令 `codeagent audit`（S7）
+
+1. **目标与所属切片**：实现 `codeagent audit <session-id> [--json] [--verify] [--result <dispatch_id> [--page N]]`，输出审计事件流、校验哈希链、分页取回归档结果；不要求 Git 仓库、不读模型密钥、不创建会话/审计文件、不调用模型/工具。
+2. **覆盖的 REQ/AC**：REQ-20（查询/`--verify`）、REQ-22（`--result` 分页）；AC-20（查询部分）、AC-22（分页取回部分）。
+3. **涉及文件**：修改 `codeagent_lite/coding/cli.py`、`codeagent_lite/coding/audit.py`、`codeagent_lite/coding/output.py`、`codeagent_lite/coding/errors.py`；新建 `tests/test_coding_audit_cli.py`。
+4. **TDD 顺序**：先写 `tests/test_coding_audit_cli.py::test_audit_query_stream_json_verify_and_no_repo_or_model_key`（TEST-20-10）、`::test_audit_verify_cli_returns_1_and_points_broken_seq_on_tamper`（TEST-20-11）、`::test_audit_result_paginates_each_page_at_most_32kib_and_utf8_safe`（TEST-22-06）、`::test_audit_result_json_reports_page_total_pages_bytes_and_out_of_range`（TEST-22-07）、`::test_audit_result_missing_archive_or_dispatch_returns_stable_code`（TEST-22-08）。预期红：`audit` 子命令缺失、退出码/分页/JSON 字段/断裂 `seq` 断言失败。最小实现：`cli` 识别 `audit` 子命令与 `-h/--help`；默认输出事件流，`--json` 输出单对象；`--verify` 重算链，合法 0、断裂或损坏 1 并指出首个断裂 `seq`；`--result` 按 UTF-8 字节分页（每页内容 ≤32 KiB、不拆多字节字符），JSON 含 `page`/`total_pages`/`total_bytes`/`content`，越界页为空内容退出 0，缺失归档 4 `audit_result_not_found`；`--verify` 与 `--result` 互斥、`--page` 必须配合 `--result`、非正整数返回 4；审计文件缺失 4 `audit_not_found`；不读 Git 仓库与模型密钥。跑绿：`python -B -m unittest discover -s tests -p "test_coding_audit_cli.py" -v`。
+5. **完成判据**：命令 `OK`；审计查询不要求 Git 仓库/模型密钥、不创建会话；事件流与 `--json` 单对象正确；篡改中间行 `--verify` 退出 1 并指出断裂 `seq`；分页每页 ≤32 KiB、UTF-8 安全、越界/缺失行为符合 REQ-22；`audit -h` 退出 0；无 traceback。
+
+- **依赖/并行**：依赖 T37（S6 完成）、T08/T11/T15/T33（审计、归档、恢复）；可与 T38、T40、T42 并行（不同文件）；不改动 S1 行为。
+- **提交**：`git commit -m "T43 实现审计查询命令与归档分页"`，不 push。
+- **中文注释路径（REQ-19）**：`codeagent_lite/coding/audit.py`、`coding/cli.py` 说明为何 `--verify` 只读不修复、为何断裂指出 `seq`、为何分页按 UTF-8 字符边界切分、为何 `audit` 不要求 Git/模型密钥、为何不新增工具。
+
 ---
 
 ## AC → 任务覆盖表（自查）
@@ -578,5 +651,23 @@
 | AC-17 | REQ-17 | T01、T39 | 依赖下限/`requires-python`/允许集合/无锁版本/离线 wheel 与安装 |
 | AC-18 | REQ-18 | T10、T25、T40 | 六工具无搜索、命令/依赖/子进程调用点审计、无 MCP/子 Agent/自动 commit-push |
 | AC-19 | REQ-19 | T02、T05、T08、T09、T11、T14、T18、T19、T20、T22、T23、T24、T25、T26、T27、T30、T33、T34、T35、T36、T37、T40 | 各关键路径中文“为什么”注释 + 人工抽查清单 |
+| AC-20 | REQ-20 | T08、T11、T30、T33、T43 | 审计文件分离/append-only、事件分类、哈希链与篡改定位、安全字段、executing/finished 顺序、fail-closed、Run/Step 状态机、resume 未知结果、审计查询流/`--verify` |
+| AC-21 | REQ-21 | T08、T11、T30、T33 | 语义键规范化、重复 `apply_patch` 返回回执且只改一次、`run_command` 只记不拦截、只读无回执、失败不建回执、会话持久化与 resume 恢复不跨会话 |
+| AC-22 | REQ-22 | T15、T43 | >32 KiB 摘要+脱敏归档、环境值/token 脱敏、截断标记、六工具不变、`audit --result` 分页/UTF-8 安全/越界/缺失 |
+| AC-23 | REQ-23 | T24 | 无声称不变、有证据 completed、缺证据/测试失败/顺序错/非测试命令 `stopped/unverified` 2、模式识别、`verifier_result` 审计、无额外模型调用 |
 
-自查：AC-01 至 AC-19 均至少被一个任务覆盖；S1–S7 每片至少一个任务；T01–T42 连续无缺号；每任务均含目标/切片、REQ/AC、涉及文件、TDD 顺序、完成判据、依赖与提交信息。
+自查：AC-01 至 AC-23 均至少被一个任务覆盖；S1–S7 每片至少一个任务；T01–T43 连续无缺号；每任务均含目标/切片、REQ/AC、涉及文件、TDD 顺序、完成判据、依赖与提交信息。r3 未重编号 T01–T42，S1 任务 T01–T07 未改。
+
+---
+
+## r3 变更清单
+
+- 基线从 `coding-client-02-r2` 升为 `coding-client-02-r3`；任务总数 42 → 43；不重编号 T01–T42，S1 任务 T01–T07 正文不变。
+- T08 扩展：`coding/audit.py` 事件构造/哈希链/append-only/尾校验/链校验 + ledger 语义幂等键与回执表（TEST-20-02、20-03、20-12、21-01）。
+- T11 扩展：网关审计事件（每阶段决定/审批/扣费/executing 先落盘/finished 后落盘）、审计失败 fail-closed 与只读警告、语义幂等命中回执、Run/Step 状态机与状态迁移审计（TEST-20-04/05/06/07/09、21-02/03/04/05/06/07/09）。
+- T15 扩展：超 32 KiB 工具观察结构化摘要、脱敏归档与截断标记、六工具不变（TEST-22-01/02/03/04/05/09/10）。
+- T24 扩展：`diff_captured` 审计与规则式 Verifier（TEST-23-01 至 23-11）。
+- T30 扩展：会话/审计文件分离、权限与关联、会话持久化回执（TEST-20-01、21-10）。
+- T33 扩展：resume 审计链续接、executing 无 finished 标记未知不重放、回执恢复不跨会话（TEST-20-08、21-08）。
+- 新增 T43（S7）：`codeagent audit` 事件流/`--json`/`--verify`/`--result` 分页（TEST-20-10/11、22-06/07/08）。
+- AC→任务覆盖表补 AC-20 至 AC-23，并同步自查说明。

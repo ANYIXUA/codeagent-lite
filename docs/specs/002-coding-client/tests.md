@@ -1,10 +1,11 @@
 # CodeAgent 002 · 本地编码客户端测试规格
 
-基线：`coding-client-02-r2`
+基线：`coding-client-02-r3`
 计划来源：`docs/specs/002-coding-client/plan.md`
-范围：只定义测试分层、夹具规格、用例清单、平台矩阵、回归门禁与覆盖表；不包含测试代码，不拆分 tasks，不修改 spec/plan。
+范围：只定义测试分层、夹具规格、用例清单、平台矩阵、回归门禁与覆盖表；不包含测试代码，不修改 spec/plan。
+r3 在 r2 基础上新增 TEST-20-* 至 TEST-23-* 用例组，同步覆盖表与用例总数；不改变 S1 已实现行为。
 
-本文件把 spec 第 10 节 AC-01 至 AC-19 拆成可执行用例，编号 `TEST-<AC号>-<序号>`；人工用例使用 `TEST-<AC号>-M<序号>`，集成用例使用 `TEST-<AC号>-I<序号>`。用例名为英文蛇形命名，供 tasks 直接引用。预期一律以 spec 条文为准；spec 未写清的地方集中在第 6 节待确认，不在用例中自行发明预期。
+本文件把 spec 第 10 节 AC-01 至 AC-23 拆成可执行用例，编号 `TEST-<AC号>-<序号>`；人工用例使用 `TEST-<AC号>-M<序号>`，集成用例使用 `TEST-<AC号>-I<序号>`。用例名为英文蛇形命名，供 tasks 直接引用。预期一律以 spec 条文为准；spec 未写清的地方集中在第 6 节待确认，不在用例中自行发明预期。
 
 ---
 
@@ -64,11 +65,18 @@
 - golden 冻结后只读：后续切片不得修改 golden 或放宽比较；任何字节差异先定位是分派层还是 001 冻结模块被改，并回退到上一可用提交。
 - `demo` 参数非法返回 4、`demo -h` 返回 0 属于 002 新增行为，单独测试，不混入冻结 golden。
 
+### 2.7 审计/归档夹具（F-AUDIT）
+
+- 每个用例使用临时 HOME，使 `~/.codeagent-lite/audit/`、`~/.codeagent-lite/sessions/` 与会话 `<id>.results/` 均落在临时目录；用例结束清理，不触碰真实用户审计或会话。
+- 测试可读取审计 JSONL 原始行、重算哈希链、修改/删除中间行或整文件、记录文件权限与字节；可注入审计写入失败的 audit 端口/写入器（仅测试装配，生产代码不留后门），可删除会话中途的审计文件以验证 fail-closed。
+- 归档用例可在工具输出中植入环境变量值、`sk-...`/`Bearer ...`/`ghp_...`/`AKIA...`/私钥块等哨兵，断言归档与摘要均替换为 `[REDACTED]` 且不出现哨兵；分页用例构造跨多字节 UTF-8 字符边界的长归档。
+- 审计/归档测试不访问网络、不读真实模型密钥、不启动白名单外子进程；审计时间戳只断言存在与格式，不参与稳定输出比较。
+
 ---
 
 ## 3. 用例清单
 
-说明：`类型` 取值为自动/人工/集成；`切片` 指首次要求该用例通过的切片 S1–S7。安全相关 AC（03/05/06/07/10/11）均包含绕过尝试用例。默认套件不跳过安全用例。
+说明：`类型` 取值为自动/人工/集成；`切片` 指首次要求该用例通过的切片 S1–S7。安全相关 AC（03/05/06/07/10/11/20/21/22/23）均包含绕过尝试用例。默认套件不跳过安全用例。
 
 ### AC-01 命令面、帮助与参数非法（REQ-01）
 
@@ -77,7 +85,7 @@
 | TEST-01-01 | `test_help_top_and_subcommands_exit_zero_without_side_effects` | 自动 | S1 | F-HOME，F-MOCK 计数为 0，临时仓库外/内各一份 | 顶层 `-h`/`--help`，以及 `exec`、`resume`、`demo` 子命令 `-h`/`--help` | 每次退出 0；stdout 含用法与子命令；stderr 无 traceback；模型调用与工具处理器计数为 0；临时 HOME 下无 `~/.codeagent-lite` 新增；不要求 Git 仓库与模型密钥 |
 | TEST-01-02 | `test_help_never_reads_repo_config_or_creates_session` | 自动 | S1 | F-HOME，无密钥环境，仓库外目录，注入计数 provider/工具 | 仓库外运行顶层与各子命令 `--help` | 退出 0；模型/工具计数 0；无会话目录/文件；不报 `not_git_repo` 或 `invalid_config`；stderr 无 traceback |
 | TEST-01-03 | `test_demo_help_returns_0_without_entering_001_run` | 自动 | S1 | F-HOME，监控 001 `run` 是否被调用 | `codeagent demo -h`、`codeagent demo review --help` | 退出 0；stdout 含 002 帮助；不进入 001 `run`；不创建会话、不调用模型、不启动子进程；不改变 001 正常输出 |
-| TEST-01-04 | `test_invalid_usage_and_values_return_4_without_traceback` | 自动 | S1 | F-HOME，F-MOCK，临时仓库 | 逐一运行：未知命令/未知选项、选项缺值、非法枚举（`--sandbox`/`--model`）、`--model-timeout 0`/负数、`--search-limit 0`/负数、`--search-timeout 0`、`--full-auto` 用于一次性命令、`resume` 带新任务、`--json` 用于非 `exec` | 每次退出 4；stderr 含稳定 usage 原因且无 traceback；模型调用/工具调用/会话文件均为 0；不读取仓库内容；`--yes`/`--auto-approve` 等未知选项同样返回 4 |
+| TEST-01-04 | `test_invalid_usage_and_values_return_4_without_traceback` | 自动 | S1 | F-HOME，F-MOCK，临时仓库 | 逐一运行：未知命令/未知选项、选项缺值、非法枚举（`--sandbox`/`--model`）、`--model-timeout 0`/负数、`--search-limit 0`/负数、`--search-timeout 0`、`--full-auto` 用于一次性命令、`resume` 带新任务、`--json` 用于 `exec`/`audit` 之外的命令 | 每次退出 4；stderr 含稳定 usage 原因且无 traceback；模型调用/工具调用/会话文件均为 0；不读取仓库内容；`--yes`/`--auto-approve` 等未知选项同样返回 4；`audit --json` 属于合法新增命令（S7，TEST-20-10）不在此例 |
 | TEST-01-05 | `test_non_tty_interactive_and_resume_return_tty_required` | 自动 | S1 | 临时仓库，stdin 非 TTY（内存流/管道），F-HOME | 运行无位置参数的 `codeagent` 与 `codeagent resume` | 退出 4，reason 为 `tty_required`；不创建会话、不调用模型/工具；stderr 无 traceback |
 | TEST-01-06 | `test_no_bypass_options_or_env_exist_and_double_dash_literal` | 自动 | S1 | F-HOME，F-MOCK | 检查帮助/解析器无 `--yes`/`--auto-approve`/`--dangerously-skip-permissions`/`--no-confirm` 等绕过项及对应环境变量；运行 `codeagent -- exec`（或 `-- resume`）作为任务字面量 | 不存在任何绕过选项或环境变量；`--` 后子命令词按普通任务字符串处理，不进入子命令解析；模型/工具不因参数解析产生额外副作用 |
 | TEST-01-M01 | `manual_interactive_prompt_and_eof_exit_zero` | 人工 | S6 | 真实终端，临时 Git 仓库，临时 HOME，`--model mock` | 运行 `codeagent`，观察提示符后输入 EOF（Ctrl-Z/Ctrl-D 按平台） | 出现交互提示；EOF 后正常退出，退出码 0；不遗留未终止任务；会话文件在临时 HOME 下生成；无 traceback |
@@ -379,6 +387,69 @@
 | TEST-19-01 | `test_req19_comment_paths_are_listed_and_present` | 自动 | S7 | `integration/review_checklist.md` 与源码 | 检查清单列出 REQ-19 全部关键路径，且对应模块存在中文注释标记/关键词 | 网关、审批、会话、流式解析、diff、子进程环境、路径/敏感、`--full-auto` 等路径均在清单中；清单存在且可被人工逐项核对；自动检查仅作支撑，不替代质量审查 |
 | TEST-19-M01 | `manual_why_comments_quality_review` | 人工 | S7 | 关键路径源码与 `integration/review_checklist.md` | 抽查每处中文注释：是否解释“为什么”、是否复述代码、安全声明是否与实现一致、是否含密钥/内部路径/不实承诺 | 每处注释解释原因而非复述；安全声明与实现一致；无“隔离/安全沙箱/无法逃逸”等不实承诺；记录抽查文件与结论 |
 
+### AC-20 审计记录、哈希链与 fail-closed（REQ-20）
+
+| 编号 | 用例名 | 类型 | 切片 | 前置条件 | 输入/动作 | 预期可观察结果 |
+| --- | --- | --- | --- | --- | --- | --- |
+| TEST-20-01 | `test_audit_file_separate_from_session_append_only_and_events_cover_required_categories` | 自动 | S5 | F-HOME，F-AUDIT，F-MOCK 覆盖多轮工具/审批/中断/resume 场景 | 运行任务后检查 `~/.codeagent-lite/audit/<session-id>.jsonl` 与 `~/.codeagent-lite/sessions/<session-id>.jsonl` | 两个文件独立存在且互不混写；审计 append-only、`seq` 递增；事件覆盖 `run_started`、`step_started`、`model_turn`、`gateway_decision`（每阶段一条）、`approval`、`budget_charge`、`tool_executing`、`tool_finished`、`side_effect_receipt`、`context_dropped`、`diff_captured`、`verifier_result`、`run_finished`、`interrupted`、`resumed`、`state_transition`；可用 `session_id`+`dispatch_id` 关联；POSIX 0700/0600 |
+| TEST-20-02 | `test_audit_record_fields_canonical_serialization_and_hash_chain` | 自动 | S2 | F-AUDIT，构造多条事件 | 读取审计记录，独立按规范化序列化重算 `event_hash` | 每条含 `seq`、`ts`、`session_id`、`run_id`、`step`、`dispatch_id`（适用时）、`event`、`prev_hash`、`event_hash`；首条 `prev_hash` 为 64 个 `0`；`event_hash == sha256(prev_hash + canonical_json(record_without_hashes))`；后续 `prev_hash` 等于上一条 `event_hash`；`seq` 严格递增 |
+| TEST-20-03 | `test_audit_verify_function_detects_tampered_middle_line_and_reports_seq` | 自动 | S2 | F-AUDIT，已有完整审计链 | 修改中间一行任意字段（不改行数）后调用链校验函数 | 校验失败并返回首个断裂 `seq`；未修改的链校验通过；校验只读、不修复文件 |
+| TEST-20-04 | `test_audit_write_failure_fail_closed_denies_write_and_command_audit_unavailable` | 自动 | S2 | F-AUDIT，注入审计写入失败（测试装配），F-REPO，计数处理器/审批桩 | 请求 `apply_patch` 与 `run_command`，再请求只读工具作对照 | 写/命令被拒绝为 `audit_unavailable`；处理器调用 0 次、不扣工具预算；只读对照可执行（见 TEST-20-05）；审计失败本身不导致静默成功 |
+| TEST-20-05 | `test_audit_failure_allows_readonly_with_warning_in_output` | 自动 | S2 | F-AUDIT，注入审计写入失败，F-REPO，只读任务 | 运行只读工具任务并检查人读 stderr 与 `exec --json` | 只读工具继续执行；输出包含 `audit_unavailable` 警告（人读写 stderr，JSON `warnings` 数组含该码）；不静默通过；不执行写/命令 |
+| TEST-20-06 | `test_deleted_audit_file_then_write_or_command_refused_audit_unavailable` | 自动 | S2 | F-AUDIT，会话运行中删除审计文件（或截断/改尾行），计数处理器 | 删除审计文件后请求 `apply_patch`/`run_command`；另请求只读工具 | 审计写入器检测文件缺失/尾校验失败；写/命令返回 `audit_unavailable`，处理器 0 次、不扣预算；只读工具可继续并警告；不重建文件后静默继续写操作 |
+| TEST-20-07 | `test_tool_executing_persisted_before_handler_and_finished_after_with_safe_fields` | 自动 | S2 | F-AUDIT，F-REPO，处理器执行时读取审计文件，`run_command` 返回退出码、`apply_patch` 返回 `files_changed` | 执行写/命令调用并记录处理器内审计文件快照与最终审计 | 处理器执行时审计中已有 `tool_executing` 且尚无对应 `tool_finished`；执行后有 `tool_finished`，`seq` 更大，含 `duration_ms`、`exit_code`/`timed_out`/`command_kind`、`files_changed`、`diff_hash` 等安全字段；顺序为 executing 先、finished 后 |
+| TEST-20-08 | `test_crash_between_executing_and_finished_marks_unknown_on_resume_without_replay` | 自动 | S5 | F-HOME，F-AUDIT，构造会话/审计只有 `tool_executing` 无 `tool_finished` 的 `dispatch_id`，计数处理器 | 执行 `resume` 并检查 `resumed` 事件、会话/账本标记与处理器计数 | `resumed` 的 `unknown_dispatch_ids` 含该 `dispatch_id`；会话/账本标记结果未知；不自动重放、不调用处理器；新调用 `dispatch_id` 继续递增；审计链续接 |
+| TEST-20-09 | `test_run_step_state_machine_transitions_all_logged_as_audit_events` | 自动 | S2 | F-AUDIT，F-APPROVAL，F-MOCK 构造需审批后完成、停止、阻断、失败、中断路径 | 运行各路径并枚举 `state_transition` 事件 | Run 状态集合为 `created/running/waiting_approval/completed/stopped/blocked/failed/interrupted`，迁移符合 spec（终态不迁移）；Step 为每个模型回合；每次迁移有 `state_transition`（`scope`/`from`/`to`/`reason`/`step`）；`run_started`/`run_finished` 与终态/退出码一致 |
+| TEST-20-10 | `test_audit_query_stream_json_verify_and_no_repo_or_model_key` | 自动 | S7 | F-HOME，F-AUDIT，仓库外目录，清空模型环境变量 | 运行 `codeagent audit <id>`、`--json`、`--verify`、`audit -h`；另跑 `audit --json` | 事件流正常输出；`--json` 恰为单个 JSON 对象含 `session_id`/`events`；`--verify` 合法退出 0；`audit -h` 退出 0；不要求 Git 仓库、不读模型密钥、不创建会话/审计文件、不调用模型/工具；无 traceback |
+| TEST-20-11 | `test_audit_verify_cli_returns_1_and_points_broken_seq_on_tamper` | 自动 | S7 | F-HOME，F-AUDIT，篡改审计中间行；另构造损坏 JSON、缺失审计文件、非法参数 | 运行 `codeagent audit <id> --verify` 及 `--verify --json`；再运行缺失/损坏/非法参数用例 | 篡改退出 1、`chain_valid=false` 并指出首个断裂 `seq`；损坏 JSON 退出 1 `audit_corrupt`；缺失审计 4 `audit_not_found`；非法参数 4；均无 traceback；`--verify` 不修改审计文件 |
+| TEST-20-12 | `test_audit_records_only_safe_fields_no_secrets_raw_args_content_or_exception` | 自动 | S2 | F-AUDIT，在参数、文件内容、确认输入、异常中植入可识别哨兵 | 运行含写/命令/拒绝/异常的多种任务，扫描全部审计记录 | 审计不含任何哨兵、密钥、原始参数（`old_text/new_text`、命令 argv 原文）、文件正文、确认输入原文或异常原文；只含工具名、`args_hash`、`target_summary`、沙箱、决定/原因码、计数、哈希、耗时等安全字段；对照哨兵确实存在于原始输入 |
+
+### AC-21 语义幂等与副作用回执（REQ-21）
+
+| 编号 | 用例名 | 类型 | 切片 | 前置条件 | 输入/动作 | 预期可观察结果 |
+| --- | --- | --- | --- | --- | --- | --- |
+| TEST-21-01 | `test_semantic_key_is_session_tool_and_canonical_args_sha256` | 自动 | S2 | 纯函数/ledger，构造参数对象 | 计算语义键；比较对象键重排、空白差异、数组顺序变化、不同 session/tool/参数 | 语义键为 `session_id:tool:sha256(canonical_json(arguments))`；对象键顺序与空白不影响结果；数组顺序不同结果不同；`session_id`/`tool`/参数变化结果不同；`dispatch_id` 不参与 |
+| TEST-21-02 | `test_duplicate_apply_patch_returns_receipt_without_reapproval_reexecute_or_charge_and_file_changed_once` | 自动 | S2 | F-REPO，F-APPROVAL，计数/写入处理器模拟 `apply_patch` 成功，小预算 | 首次提交合法 patch，获批执行；再次提交同语义 patch（新 `dispatch_id`） | 首次成功并记回执（语义键、`files_changed`、变更后文件哈希）；第二次返回已有回执观察（`status=ok`、`data.replayed=true`、原文件哈希、`receipt_dispatch_id`）；处理器总调用 1 次、文件只改一次；不重复审批、不扣预算；审计有 `side_effect_receipt`（`replayed=true`） |
+| TEST-21-03 | `test_same_patch_with_reordered_object_keys_hits_same_semantic_receipt` | 自动 | S2 | 同 TEST-21-02，准备对象键顺序不同但语义相同的 patch 参数（数组顺序不变） | 第二次提交重排顶层/每项对象键顺序的同一 patch | 语义键相同并命中已有回执；不执行处理器、不审批、不扣预算、文件未再次改动；绕过尝试失败 |
+| TEST-21-04 | `test_duplicate_patch_with_new_dispatch_id_still_hits_semantic_receipt` | 自动 | S2 | 已有成功 `apply_patch` 回执，计数处理器/审批/预算 | 以新的 `dispatch_id` 再次派发同语义 patch | `dispatch_id` 幂等表未命中但语义键命中，返回已有回执；不重复审批/执行/扣费；确认 `dispatch_id` 仍唯一递增 |
+| TEST-21-05 | `test_run_command_records_receipt_but_never_short_circuits_rerun` | 自动 | S2 | F-REPO，白名单命令（如 `python -m unittest`），计数处理器，预算充足 | 连续两次相同 `run_command`（相同 command+args） | 两次都完整执行并各扣一次预算；各记 `side_effect_receipt`（语义键、`exit_code`、`timed_out`）；第二次不返回旧回执短路；改代码后重跑合法 |
+| TEST-21-06 | `test_readonly_tools_create_no_side_effect_receipt` | 自动 | S2 | F-REPO，四个只读工具，回执表/审计 | 分别调用 `list_files`、`read_file`、`search_text`、`git_diff` | 回执表无新增条目；审计无对应 `side_effect_receipt`；重复调用只按普通幂等/执行规则处理 |
+| TEST-21-07 | `test_failed_apply_patch_records_no_receipt_and_can_retry` | 自动 | S2 | F-REPO，先提交 `patch_conflict`/`invalid_patch` 的 patch，再修正参数重试 | 第一次失败后检查回执，第二次同语义键重试 | 失败不建回执、不记成功 `side_effect_receipt`；重试不被拦截，按正常审批/执行扣费；若第二次成功才建回执 |
+| TEST-21-08 | `test_receipt_table_restored_on_resume_same_session_only` | 自动 | S5 | F-HOME，已有含 `apply_patch` 回执的会话；另建不同会话同参数 | `resume` 同会话后重提同语义 patch；在新会话提交同参数 patch | 同会话恢复回执并命中，不执行/不审批/不扣费；不同会话因 `session_id` 不同语义键不同，不命中、正常执行；回执不跨会话 |
+| TEST-21-09 | `test_side_effect_receipt_audit_event_contains_only_safe_fields` | 自动 | S2 | F-AUDIT，F-REPO，成功 `apply_patch` 与 `run_command` | 检查 `side_effect_receipt` 审计事件 | 含 `tool`、`dispatch_id`、`semantic_key`、`files_changed`、变更后文件哈希摘要、`replayed`、`exit_code`（命令）等安全字段；不含文件正文、原始参数、密钥、确认输入或异常原文 |
+| TEST-21-10 | `test_session_persists_receipts_for_resume_without_raw_arguments` | 自动 | S5 | F-HOME，F-REPO，成功 `apply_patch` | 检查会话 JSONL 的回执事件并在 `resume` 后核对回执恢复 | 会话持久化回执安全字段（语义键、`files_changed`、文件哈希、`dispatch_id`）；无原始 `old_text/new_text`/文件正文/密钥；`resume` 可恢复该回执 |
+
+### AC-22 大结果归档与分页（REQ-22）
+
+| 编号 | 用例名 | 类型 | 切片 | 前置条件 | 输入/动作 | 预期可观察结果 |
+| --- | --- | --- | --- | --- | --- | --- |
+| TEST-22-01 | `test_observation_over_32kib_returns_structured_summary_with_archive_marker` | 自动 | S2 | F-HOME，F-AUDIT，工具处理器返回超过 32 KiB 的观察（含信封），有 `dispatch_id` | 运行工具并检查进入上下文的观察与序列化字节 | 进入上下文的是结构化摘要而非原文；含 `status`/`code`、总字节数、总行数、首尾行、错误行、`truncated=true`、`archive:{dispatch_id,path,bytes}`；摘要含信封序列化 ≤32 KiB；原文不在上下文中 |
+| TEST-22-02 | `test_archive_file_written_redacted_under_results_with_dispatch_id_name` | 自动 | S2 | F-HOME，F-AUDIT，超 32 KiB 观察 | 触发归档并检查文件路径与内容 | 文件位于 `~/.codeagent-lite/sessions/<session-id>.results/<dispatch_id>.txt`；文件存在且为脱敏后原文；文件名/标记含 `dispatch_id`；归档字节数与标记一致 |
+| TEST-22-03 | `test_archive_redacts_env_var_values_and_common_token_shapes_before_write` | 自动 | S2 | F-HOME，环境变量 `CODEAGENT_LITE_MODEL_API_KEY`、`MY_TOKEN`、`MY_SECRET` 设哨兵；输出含 `sk-...`、`Bearer ...`、`ghp_...`、`AKIA...`、私钥块 | 生成超 32 KiB 观察并归档，扫描归档文件、摘要、审计与输出 | 所有哨兵与 token 形态在写入前替换为 `[REDACTED]`；归档/摘要/审计/输出均不含哨兵；不因脱敏改变摘要结构；绕过尝试（在输出中夹带密钥形态）被拦截 |
+| TEST-22-04 | `test_summary_has_status_counts_head_tail_error_lines_and_no_secrets` | 自动 | S2 | 构造含首尾标记、错误行、多字节字符与密钥哨兵的超 32 KiB 观察 | 检查摘要字段与确定性 | 摘要含状态/码、总字节/行数、前 10 行、后 10 行、最多 20 条错误行（匹配 `error`/`fail`/`exception`/`traceback`，大小写不敏感）；无密钥；同输入摘要稳定；截断标记明确 |
+| TEST-22-05 | `test_archive_permissions_0700_0600_and_registry_still_exactly_six_tools` | 自动 | S2 | F-HOME，F-AUDIT，POSIX 断言权限，Windows 断言不失败；读取工具目录 | 触发归档并检查目录/文件权限；读取模型可见工具目录 | POSIX 目录 0700、文件 0600（Windows 尽力而为）；工具目录仍恰为六个（`list_files`/`read_file`/`search_text`/`apply_patch`/`run_command`/`git_diff`），无第七个归档/取回工具 |
+| TEST-22-06 | `test_audit_result_paginates_each_page_at_most_32kib_and_utf8_safe` | 自动 | S7 | F-HOME，F-AUDIT，构造跨多字节 UTF-8 边界且远大于 32 KiB 的归档 | 运行 `codeagent audit <id> --result <dispatch_id> --page N` 逐页取回 | 每页 `content` UTF-8 字节 ≤32 KiB；不拆多字节字符、可正常解码；按页拼接后等于完整脱敏归档；默认页为 1；不要求 Git 仓库/模型密钥 |
+| TEST-22-07 | `test_audit_result_json_reports_page_total_pages_bytes_and_out_of_range` | 自动 | S7 | 同 TEST-22-06，另测末页、越界页、空归档、`--json` | 运行 `--result ... --json` 各页与越界页 | JSON 单对象含 `session_id`、`dispatch_id`、`page`、`total_pages`、`total_bytes`、`content`；末页内容正确；越界页 `content=""`、退出 0、`total_pages` 为实际值；非正整数 `--page` 返回 4；无额外输出/ANSI |
+| TEST-22-08 | `test_audit_result_missing_archive_or_dispatch_returns_stable_code` | 自动 | S7 | F-HOME，F-AUDIT，缺少归档文件或不存在 `dispatch_id` | 运行 `codeagent audit <id> --result <dispatch_id>` 与 `--json` | 退出 4，稳定码 `audit_result_not_found`；无 traceback；不创建归档/会话；不要求 Git 仓库/模型密钥 |
+| TEST-22-09 | `test_truncation_marker_includes_archive_location_and_dispatch_id` | 自动 | S2 | F-HOME，F-AUDIT，超 32 KiB 观察 | 检查摘要观察、人读输出/会话中的截断标记 | 标记同时包含归档路径（`~/.codeagent-lite/sessions/<id>.results/<dispatch_id>.txt`）与 `dispatch_id`；与 `archive` 字段一致 |
+| TEST-22-10 | `test_observation_at_or_below_32kib_is_not_archived_and_marker_absent` | 自动 | S2 | F-HOME，F-AUDIT，构造恰好 32 KiB 与略小于 32 KiB 的观察 | 运行工具并检查归档目录与观察 | 序列化含信封 ≤32 KiB 时不归档、不生成 results 文件、观察无归档标记；边界值不被误判为超限；超过 32 KiB 才归档 |
+
+### AC-23 Verifier 证据核对（REQ-23）
+
+| 编号 | 用例名 | 类型 | 切片 | 前置条件 | 输入/动作 | 预期可观察结果 |
+| --- | --- | --- | --- | --- | --- | --- |
+| TEST-23-01 | `test_no_completion_claim_completed_semantics_unchanged` | 自动 | S3 | F-REPO，F-MOCK 最终答复不含固定完成声称（如“已完成查看”），最终 diff 可捕获 | 运行任务并检查结果与审计 | 终态 `completed`、退出码 0；`verifier_result.result=no_claim`；不因 Verifier 改变既有完成语义；无额外模型调用 |
+| TEST-23-02 | `test_claim_with_patch_then_passing_test_and_captured_diff_completes` | 自动 | S3 | F-REPO，F-MOCK 先成功 `apply_patch`，再运行白名单测试命令 `exit_code=0`，最终答复含“已修复”，最终 diff 可捕获 | 运行任务并检查结果、输出与审计 | 终态 `completed`、退出码 0；`verifier_result.result=verified`；证据顺序为最后一次 patch 之后有测试类 `run_command` 退出 0；`diff_captured(trigger=final_capture,status=ok)` 存在；JSON `verifier` 显示 verified |
+| TEST-23-03 | `test_claim_without_run_command_stops_unverified_2_and_lists_missing_evidence` | 自动 | S3 | F-REPO，F-MOCK 最终答复含 `tests pass`，本 run 无 `run_command`，最终 diff 可捕获 | 运行任务并检查退出码、输出、JSON 与审计 | 终态 `stopped`、`reason=unverified`、退出码 2；输出明确列出缺失证据（如 `missing_test_pass`）；`verifier_result.result=unverified`；不报 `completed` |
+| TEST-23-04 | `test_claim_with_last_test_failed_stops_unverified_2` | 自动 | S3 | F-REPO，F-MOCK 成功 patch 后运行测试类 `run_command` 返回非零退出码，最终答复声称“测试通过”（绕过尝试：模型谎称通过但测试实际失败） | 运行任务并检查结果与输出 | 终态 `stopped`、`reason=unverified`、退出码 2；缺失证据含 `last_test_failed`；输出指出最后一次测试失败；即使模型声称通过也不得 `completed` |
+| TEST-23-05 | `test_claim_with_passing_test_before_last_patch_stops_unverified_2` | 自动 | S3 | F-REPO，F-MOCK 先运行测试 `exit_code=0`，随后成功 `apply_patch`，之后无测试，最终答复含“已修复” | 运行任务并检查证据边界 | 通过测试早于最后一次 patch 不算证据；终态 `stopped`/`unverified`/2，缺失证据含 `missing_test_pass`；不因历史通过放行 |
+| TEST-23-06 | `test_claim_with_git_status_exit_zero_is_not_test_evidence` | 自动 | S3 | F-REPO，F-MOCK patch 后只运行 `git status`（`exit_code=0`），最终答复含 `tests pass` | 运行任务并检查 Verifier 判定 | `git` 只读子命令不算测试类 `run_command`；终态 `stopped`/`unverified`/2，缺失 `missing_test_pass`；不把 `git status` 退出 0 当测试通过 |
+| TEST-23-07 | `test_claim_patterns_chinese_english_case_insensitive_detected` | 自动 | S3 | 构造最终答复分别含 `测试通过`、`测试全部通过`、`已修复`、`tests pass`、`ALL TESTS PASS`，以及不含这些模式的对照句 | 运行 Verifier 并检查 `claim`/`result` | 固定列表模式大小写不敏感均识别为完成声称；不含模式不识别；不做模型语义推断；各例均写 `verifier_result` |
+| TEST-23-08 | `test_verifier_result_audit_event_recorded_for_no_claim_verified_unverified` | 自动 | S3 | F-AUDIT，分别构造无声称、有证据、缺证据三类任务 | 检查三类任务的 `verifier_result` 审计事件 | 三类均写事件；含 `claim`、`result`（`no_claim`/`verified`/`unverified`）、`missing_evidence`、`last_patch_dispatch_id`、`last_test_dispatch_id`、`last_test_exit_code`、`diff_captured` 等安全字段；不含原始答复/参数/密钥/异常原文 |
+| TEST-23-09 | `test_diff_capture_failure_precedes_verifier_and_stops_diff_unavailable_2` | 自动 | S3 | 注入最终 diff 捕获失败，最终答复含完成声称 | 运行任务并检查终态、reason 与审计 | 终态 `stopped`、`reason=diff_unavailable`、退出码 2，不被覆盖为 `unverified`；不报 `completed`；不因 Verifier 跳过 diff 失败 |
+| TEST-23-10 | `test_verifier_is_rule_based_no_extra_model_call` | 自动 | S3 | F-MOCK 记录模型调用次数，构造有声称任务 | 运行任务并比较 Verifier 前后模型调用次数与外部调用 | 模型调用次数不增加；不调用模型自评/额外服务；判定只依据本次 run 审计事件与固定规则；输出含 `verifier` 结果 |
+| TEST-23-11 | `test_claim_without_patch_requires_passing_test_after_run_start` | 自动 | S3 | F-REPO，本 run 无 `apply_patch`，运行测试类 `run_command` 退出 0，最终 diff 可捕获，最终答复含 `tests pass` | 运行任务并检查边界与判定 | 无成功 patch 时以 `run_started` 为界；边界后有通过测试且 diff 已捕获 → `verified` 并 `completed`；若该测试在 `run_started` 之前或缺失则不成立（由其他用例覆盖）；不因无 patch 误判或额外要求模型自评 |
+
 ---
 
 ## 4. 平台矩阵
@@ -399,12 +470,12 @@
 
 - **每切片必跑集合**（均从项目根运行）：
   - S1：`python -B -m unittest discover -s tests -p "test_coding_packaging.py" -v`、`test_coding_cli.py`、`test_coding_config.py`、`test_coding_workspace.py`、`test_coding_demo_compat.py`、`test_coding_entry.py`、`test_coding_exec_skeleton.py`、`test_cli.py`；以及 `python -B -S -m codeagent_lite demo` 与 golden 逐字节比较。
-  - S2：S1 集合 + `test_coding_ledger.py`、`test_coding_policy.py`、`test_coding_tools_registry.py`、`test_coding_gateway.py`、`test_coding_read_tools.py`、`test_coding_search_text.py`、`test_coding_git_diff.py`、`test_coding_context.py`、`test_coding_runtime_loop.py`、`test_coding_readonly_e2e.py`。
-  - S3：S2 集合 + `test_coding_patch.py`、`test_coding_patch_failure.py`、`test_coding_approval.py`、`test_coding_approval_runtime.py`、`test_coding_full_auto.py`、`test_coding_baseline.py`、`test_coding_final_diff.py`。
+  - S2：S1 集合 + `test_coding_ledger.py`、`test_coding_policy.py`、`test_coding_tools_registry.py`、`test_coding_gateway.py`、`test_coding_read_tools.py`、`test_coding_search_text.py`、`test_coding_git_diff.py`、`test_coding_context.py`、`test_coding_runtime_loop.py`、`test_coding_readonly_e2e.py`、`test_coding_audit.py`、`test_coding_audit_runtime.py`、`test_coding_semantic_idempotency.py`、`test_coding_archive.py`。
+  - S3：S2 集合 + `test_coding_patch.py`、`test_coding_patch_failure.py`、`test_coding_approval.py`、`test_coding_approval_runtime.py`、`test_coding_full_auto.py`、`test_coding_baseline.py`、`test_coding_final_diff.py`、`test_coding_verifier.py`。
   - S4：S3 集合 + `test_coding_command_policy.py`、`test_coding_run_command.py`、`test_coding_run_command_timeout.py`、`test_coding_sandbox_command.py`；Windows 真机执行 `integration/verify_windows_runtime.py`。
   - S5：S4 集合 + `test_coding_session.py`、`test_coding_session_load.py`、`test_coding_resume.py`、`test_coding_resume_restore.py`、`test_coding_agents_md.py`。
   - S6：S5 集合 + `test_coding_stream_parser.py`、`test_coding_live_provider.py`、`test_coding_terminal.py`。
-  - S7：全量默认测试 + `integration/eval_suite.py`、`integration/test_eval_suite.py`、`integration/install_cli.py`、`integration/test_install_cli.py`、`integration/test_windows_runtime.py`（Windows）、`integration/test_live_streaming_model.py`（离线部分）；人工抽查 `integration/review_checklist.md`。
+  - S7：全量默认测试（含 `test_coding_audit_cli.py`）+ `integration/eval_suite.py`、`integration/test_eval_suite.py`、`integration/install_cli.py`、`integration/test_install_cli.py`、`integration/test_windows_runtime.py`（Windows）、`integration/test_live_streaming_model.py`（离线部分）；人工抽查 `integration/review_checklist.md`。
 - **demo golden 逐字节比较触发时机**：S1 冻结后，每个切片的全量默认测试都必须运行 `test_demo_and_review_pipe_match_001_golden_byte_for_byte`；任何修改 `codeagent_lite/__main__.py`、`coding/cli.py`、`coding/demo_cli.py`、`pyproject.toml` 入口/依赖或 CLI 分派的提交都必须先跑该测试与 `python -B -S -m codeagent_lite demo`；golden 不得重生成或放宽断言，差异按 plan 7.2 回退定位。
 - **全量命令**：`python -B -m unittest discover -s tests -p "test_*.py" -v`；离线、无密钥、零费用、无构建/安装；发现用例数 >0，无失败/错误/跳过。安装验收与真实服务/平台脚本只通过 `integration/` 显式命令运行，不被默认 discover 发现。
 - **覆盖率口径**：不设覆盖率百分比门槛；以文末 AC → TEST 覆盖表为准。每条 AC 至少一个自动用例（AC-19 人工抽查除外），安全相关 AC 的绕过用例不得删除、放宽或跳过。实现者自测与独立验收分开记录。
@@ -451,8 +522,24 @@
 | AC-17 | TEST-17-01 ~ TEST-17-03、TEST-17-I01 ~ TEST-17-I03 | S1、S7 | 3 | 正例（依赖下限/入口/离线套件）、拒绝例（额外/锁版本依赖）、边界例（四组平台矩阵记录）；集成/CI 记录不替代默认离线 |
 | AC-18 | TEST-18-01 ~ TEST-18-05、TEST-18-I01、TEST-18-M01 | S7 | 5 | 正例（允许依赖/子进程调用点）、拒绝例（非目标入口/自动 commit-push/搜索越界）、边界例（博查仅 demo/文档声明/评测集 10–20 例）；有人工审计 |
 | AC-19 | TEST-19-01（自动支撑）、TEST-19-M01（人工） | S7 | 1 | 人工抽查为主；自动仅检查清单/注释路径存在，不替代质量判断 |
+| AC-20 | TEST-20-01 ~ TEST-20-12 | S2、S5、S7 | 12 | 正例（独立审计文件/完整事件分类/哈希链/状态迁移/查询流与 verify）、拒绝/失败例（篡改/审计写失败/删除审计文件/缺失或损坏/非法参数）、边界例（首条 prev_hash/尾部校验/中断/resume 未知/安全字段）；含绕过：篡改中间行、删除审计文件后写操作、注入密钥/原始参数/异常 |
+| AC-21 | TEST-21-01 ~ TEST-21-10 | S2、S5 | 10 | 正例（语义键/重复 patch 返回回执/命令只记不拦截/回执持久化与恢复）、拒绝/失败例（重复审批或执行/重复扣费/只读建回执/失败建回执/跨会话命中）、边界例（对象键重排/新 dispatch_id/文件只改一次/恢复）；含绕过：同 patch 换对象键顺序重提、新 dispatch_id 重提 |
+| AC-22 | TEST-22-01 ~ TEST-22-10 | S2、S7 | 10 | 正例（超 32 KiB 摘要/归档路径/脱敏/分页取回/JSON 字段）、拒绝/失败例（归档含密钥形态/缺失归档/非法页码/第七个工具）、边界例（32 KiB 恰好/跨 UTF-8 边界/越界页/权限）；含绕过：输出夹带环境值与常见 token 形态 |
+| AC-23 | TEST-23-01 ~ TEST-23-11 | S3 | 11 | 正例（无声称不变/有证据 completed/模式识别/规则判定无额外模型调用）、拒绝/失败例（无测试/最后测试失败/顺序错/非测试命令/diff 捕获失败）、边界例（无 patch 边界/三类 `verifier_result`）；含绕过：模型声称通过但测试实际失败、引用 patch 前通过结果、用 `git status` 冒充测试 |
 
-自查结论：AC-01 至 AC-19 均至少有一个自动用例（AC-19 按 spec 允许以人工抽查为主，另有自动支撑用例）；安全相关 AC-03/05/06/07/10/11 均包含绕过尝试用例；每个 AC 均覆盖正例、拒绝/失败例、边界例三类。用例总数为 **214**（自动 199、人工 8、集成 7）。
+自查结论：AC-01 至 AC-23 均至少有一个自动用例（AC-19 按 spec 允许以人工抽查为主，另有自动支撑用例）；安全相关 AC-03/05/06/07/10/11/20/21/22/23 均包含绕过尝试用例；每个 AC 均覆盖正例、拒绝/失败例、边界例三类。用例总数为 **257**（自动 242、人工 8、集成 7）。
+
+---
+
+## 8. r3 变更清单
+
+- 基线从 `coding-client-02-r2` 升为 `coding-client-02-r3`；新增 TEST-20-* 至 TEST-23-* 共 43 个自动用例（20 组 12、21 组 10、22 组 10、23 组 11），用例总数 214 → 257（自动 199 → 242，人工 8、集成 7 不变）。
+- 新增 2.7 审计/归档夹具 F-AUDIT；更新安全相关 AC 列表与 TEST-01-04 的 `--json` 例外说明（`audit` 为 S7 合法命令）。
+- AC-20 组：审计独立文件/事件分类/哈希链与规范化序列化/篡改中间行定位/审计失败 fail-closed/只读警告/删除审计文件后写操作拒绝/executing 先落盘 finished 后落盘/崩溃后 resume 未知不重放/Run-Step 状态迁移审计/安全字段/`audit` 查询流与 `--verify`。
+- AC-21 组：语义键规范化/重复 `apply_patch` 返回回执且文件只改一次/对象键重排绕过/新 `dispatch_id` 命中/`run_command` 只记不拦截/只读无回执/失败不建回执/回执恢复不跨会话/回执审计安全字段/会话持久化回执。
+- AC-22 组：超 32 KiB 摘要与归档/脱敏环境值与 token 形态/摘要字段/权限与六工具/`audit --result` 分页与 UTF-8 边界/JSON 页码与越界/缺失归档/截断标记/32 KiB 边界不归档。
+- AC-23 组：无声称不变/有证据 completed/无测试 unverified/最后测试失败 unverified/测试早于最后 patch/`git status` 非证据/中英文模式/`verifier_result` 审计/diff 失败优先/无额外模型调用/无 patch 边界。
+- 同步 §5 回归集合（S2/S3/S7 新测试文件）与 §7 覆盖表。
 
 
 

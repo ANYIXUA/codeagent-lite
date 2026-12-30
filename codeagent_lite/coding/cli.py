@@ -332,7 +332,7 @@ def _dispatch(cmd, stdin, stdout, stderr, isatty):
     import os
 
     try:
-        load_model_config(os.environ, cmd.model, cmd.model_timeout)
+        config = load_model_config(os.environ, cmd.model, cmd.model_timeout)
     except ConfigError as exc:
         if exc.missing:
             print("failed invalid_config missing " + " ".join(exc.missing), file=stderr)
@@ -349,7 +349,34 @@ def _dispatch(cmd, stdin, stdout, stderr, isatty):
         print(f"usage {exc.code}", file=stderr)
         return 4
 
-    # 后续任务逐步接入会话与 exec 运行时；未接入前返回稳定用法错误，
+    if cmd.kind == "exec":
+        from . import runtime
+        from .output import render_human, render_json
+        try:
+            model = build_model(config)
+            result = runtime.run_exec(model, cmd.task, root.path, cmd.sandbox,
+                                      cmd.full_auto)
+        except Exception:
+            # 未预期异常只输出稳定码与脱敏结果，不输出异常原文或 traceback。
+            result = runtime.failed_result("internal_error", cmd.full_auto)
+        if cmd.json:
+            stdout.write(render_json(result))
+        else:
+            stdout.write(render_human(result))
+        return result.exit_code
+
+    # 交互/一次性/resume 的完整运行时在后续切片接入；当前返回稳定用法错误，
     # 不产生任何副作用。
     print(f"usage {INVALID_USAGE}", file=stderr)
     return 4
+
+
+def build_model(config):
+    """模型工厂：S1 只接 mock；测试通过 patch 本函数注入脚本化 MockModel。
+
+    不提供隐藏 CLI 选项或环境变量；live 模型接入在 S6，当前安全失败，不回退到 mock。
+    """
+    from .providers import MockModel
+    if config.model == "mock":
+        return MockModel()
+    raise RuntimeError("live model unavailable")

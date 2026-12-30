@@ -349,13 +349,30 @@ def _dispatch(cmd, stdin, stdout, stderr, isatty):
         print(f"usage {exc.code}", file=stderr)
         return 4
 
-    if cmd.kind == "exec":
+    if cmd.kind in ("exec", "oneshot"):
         from . import runtime
+        from .approval import ApprovalPort
         from .output import render_human, render_json
+        if cmd.kind == "exec":
+            # exec 永不提示确认；审批不可用直接 blocked/approval_unavailable（3）。
+            approver = None
+            approval_unavailable_blocks = True
+        elif isatty:
+            # 一次性命令在真实终端：提示写 stderr，从 stdin 读一行选择；
+            # EOF 由运行时按 approval_eof 停止（退出码 2）。
+            approver = ApprovalPort(stream=stdin, output=stderr)
+            approval_unavailable_blocks = False
+        else:
+            # 一次性命令 stdin 非 TTY：审批不可用作为拒绝观察返回模型，
+            # 不直接 blocked（只有最终答复前无 status=ok 才 blocked_after_denial）。
+            approver = ApprovalPort(available=False)
+            approval_unavailable_blocks = False
         try:
             model = build_model(config)
-            result = runtime.run_exec(model, cmd.task, root.path, cmd.sandbox,
-                                      cmd.full_auto, audit_factory=build_audit)
+            result = runtime.run_exec(
+                model, cmd.task, root.path, cmd.sandbox, cmd.full_auto,
+                approver=approver, audit_factory=build_audit,
+                approval_unavailable_blocks=approval_unavailable_blocks)
         except Exception:
             # 未预期异常只输出稳定码与脱敏结果，不输出异常原文或 traceback；
             # 失败结果仍绑定已探测的仓库根，便于 JSON 输出核对运行位置。
@@ -373,7 +390,7 @@ def _dispatch(cmd, stdin, stdout, stderr, isatty):
                 print(f"warning {code}", file=stderr)
         return result.exit_code
 
-    # 交互/一次性/resume 的完整运行时在后续切片接入；当前返回稳定用法错误，
+    # 交互/resume 的完整运行时在后续切片接入；当前返回稳定用法错误，
     # 不产生任何副作用。
     print(f"usage {INVALID_USAGE}", file=stderr)
     return 4

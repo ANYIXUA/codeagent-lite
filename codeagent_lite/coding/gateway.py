@@ -43,6 +43,12 @@ from dataclasses import dataclass
 import time
 
 from . import policy
+from .approval import (
+    ApprovalPolicy,
+    approval_event,
+    build_approval_request,
+    scope_for_tool,
+)
 from .audit import AuditError, canonical_json, sha256_hex
 from .ledger import Ledger
 from .tools import (
@@ -123,7 +129,7 @@ class CodingGateway:
 
     def __init__(self, session_id, ledger, registry, root, sandbox,
                  full_auto=False, approver=None, audit=None, state_hook=None,
-                 run_id=1):
+                 run_id=1, approval_policy=None):
         self.session_id = session_id
         self.ledger = ledger
         self.registry = registry
@@ -139,6 +145,8 @@ class CodingGateway:
         self._audit_ok = True
         self._pending = None
         self._terminal = {}
+        self._approval_policy = approval_policy or ApprovalPolicy(
+            root=root, sandbox=sandbox, session_id=session_id)
 
     # --- 审计端口 ---
 
@@ -263,32 +271,33 @@ class CodingGateway:
 
         # 5) 审批阶段：只有权限矩阵给出 ask 的写操作/命令才进入。
         if perm == "ask":
-            choice = self._ask(dispatch_id, tool, arguments)
-            if choice in ("once", "always"):
-                scope = "once" if choice == "once" else "run"
-                self._emit({
-                    "event": "approval",
-                    "dispatch_id": dispatch_id,
-                    "tool": tool,
-                    "choice": choice,
-                    "scope": scope,
-                })
-                self._decision(dispatch_id, tool, "approval", "allow", "ok")
+            # 已有本会话授权直接放行，不再询问审批；作用域校验由 ApprovalPolicy
+            # 按完整请求重验（工作区/敏感/精确命令参数），不扩大到授权范围外。
+            if self._approval_policy.check(tool, arguments):
+                self._decision(dispatch_id, tool, "approval", "allow",
+                               "session_grant")
             else:
-                reason = {
-                    "deny": "approval_denied",
-                    "cancel": "approval_canceled",
-                    "eof": "approval_canceled",
-                }.get(choice, "approval_unavailable")
-                self._emit({
-                    "event": "approval",
-                    "dispatch_id": dispatch_id,
-                    "tool": tool,
-                    "choice": choice,
-                    "scope": "none",
-                })
-                self._decision(dispatch_id, tool, "approval", "deny", reason)
-                return self._finish_denied(dispatch_id, tool, "approval", reason)
+                choice = self._ask(dispatch_id, tool, arguments)
+                if choice == "once":
+                    self._emit(approval_event(dispatch_id, tool, "once"))
+                    self._decision(dispatch_id, tool, "approval", "allow", "ok")
+                elif choice == "session":
+                    scope = self._approval_policy.grant(tool, arguments)
+                    if scope is None:
+                        scope = scope_for_tool(tool)
+                    self._emit(approval_event(dispatch_id, tool, "session",
+                                              scope=scope))
+                    self._decision(dispatch_id, tool, "approval", "allow", "ok")
+                else:
+                    reason = {
+                        "deny": "approval_denied",
+                        "canceled": "approval_canceled",
+                        "eof": "approval_eof",
+                    }.get(choice, "approval_unavailable")
+                    self._emit(approval_event(dispatch_id, tool, choice))
+                    self._decision(dispatch_id, tool, "approval", "deny", reason)
+                    return self._finish_denied(dispatch_id, tool, "approval",
+                                               reason)
 
         # 6) 执行阶段：先写 tool_executing（落盘成功才调用处理器），执行后写
         #    tool_finished，再按需记副作用回执。
@@ -297,13 +306,11 @@ class CodingGateway:
     # --- 内部阶段 ---
 
     def _ask(self, dispatch_id, tool, arguments):
-        pending = {
-            "dispatch_id": dispatch_id,
-            "tool": tool,
-            "args_hash": _args_hash(arguments),
-            "target_summary": _target_summary(tool, arguments),
-            "sandbox": self.sandbox,
-        }
+        pending = build_approval_request(
+            tool, arguments, self.sandbox, dispatch_id=dispatch_id).to_pending()
+        pending["args_hash"] = _args_hash(arguments)
+        pending["target_summary"] = pending.get("target_summary",
+                                                _target_summary(tool, arguments))
         self._pending = pending
         if self._state_hook is not None:
             self._state_hook("waiting_approval", "approval_requested")
@@ -315,7 +322,15 @@ class CodingGateway:
             except Exception:
                 # 审批端口异常一律视为不可用，不泄露异常原文。
                 return "unavailable"
-            return choice if isinstance(choice, str) else "unavailable"
+            if not isinstance(choice, str):
+                return "unavailable"
+            if choice in ("always", "run"):
+                # 兼容旧审批桩的会话级返回值。
+                return "session"
+            if choice in ("once", "session", "deny", "unavailable", "eof",
+                          "canceled"):
+                return choice
+            return "unavailable"
         finally:
             self._pending = None
             if self._state_hook is not None:

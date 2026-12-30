@@ -176,12 +176,29 @@ def _normalize_decision(decision):
     return calls, message
 
 
+# 网关拒绝/策略拒绝的稳定码：只要最后一次这类拒绝之后没有任何 status=ok
+# 观察就收尾，任务不能假装正常完成（blocked_after_denial，退出码 3）。执行期
+# 失败码（tool_error/patch_write_failed/timeout）既不算成功也不算策略拒绝，
+# 不清除之前的拒绝标记；run_command 非零退出码仍是 status=ok，算成功观察。
+_DENIAL_CODES = frozenset({
+    "sandbox_denied", "invalid_arguments", "out_of_scope",
+    "sensitive_file_denied", "command_not_allowed", "cwd_out_of_scope",
+    "invalid_glob", "max_tool_calls", "approval_denied",
+    "approval_unavailable", "approval_canceled", "approval_eof",
+    "audit_unavailable",
+})
+
+
 def run_exec(model, task, root, sandbox, full_auto, *, approver=None,
-             audit_factory=None, registry=None, limits=None):
+             audit_factory=None, registry=None, limits=None,
+             approval_unavailable_blocks=False):
     """执行一次任务循环：上下文装配 → 模型调用 → 串行工具派发 → 结束判定。
 
     `completed` 只表示模型给出了最终答复且最终 diff 已捕获（本切片为空 diff），
     不代表测试通过或任务目标已达成；异常只映射到稳定码，不把异常原文带进结果。
+    `approval_unavailable_blocks` 只由非交互 `exec` 开启：审批不可用时直接
+    终态 blocked/approval_unavailable（3）；一次性命令保持为拒绝观察返回模型，
+    等待审批期间不派发第二个调用、不扣预算、不消耗回合。
     """
     session_id = new_session_id()
     limits = limits or CodingLimits()
@@ -255,6 +272,7 @@ def run_exec(model, task, root, sandbox, full_auto, *, approver=None,
     status, reason, exit_code = "completed", "completed", 0
     step_no = 0
     current_step_sm = None
+    denied_since_success = False
     assembler = ContextAssembler(limits.max_context_bytes)
 
     try:
@@ -319,6 +337,7 @@ def run_exec(model, task, root, sandbox, full_auto, *, approver=None,
                     transition("run", sm, "stopped", "max_turns", 0)
                     break
                 budget_stop = False
+                approval_stop = None
                 tool_records = []
                 for call in tool_requests:
                     gateway.turn = step_no
@@ -326,7 +345,8 @@ def run_exec(model, task, root, sandbox, full_auto, *, approver=None,
                                           arguments=call.arguments,
                                           call_id=call.call_id)
                     # 串行逐个过完整网关：任一调用被拒只返回它自己的观察，
-                    # 继续同轮后续调用；只有预算耗尽等终止码才跳出停止。
+                    # 继续同轮后续调用；只有预算耗尽/审批 EOF/exec 审批不可用
+                    # 等终止码才跳出停止。
                     observation = gateway.dispatch(request)
                     tool_records.append({
                         "tool": call.tool,
@@ -334,15 +354,37 @@ def run_exec(model, task, root, sandbox, full_auto, *, approver=None,
                         "call_id": call.call_id,
                         "observation": copy.deepcopy(observation),
                     })
-                    if observation.get("code") == "max_tool_calls":
+                    code = observation.get("code")
+                    if observation.get("status") == "ok":
+                        denied_since_success = False
+                    elif code in _DENIAL_CODES:
+                        denied_since_success = True
+                    if code == "max_tool_calls":
                         # 预算耗尽：停止，不再调用后续模型或工具。
                         budget_stop = True
+                        break
+                    if code == "approval_eof":
+                        # 等待审批时输入流结束：不执行该调用、不扣预算，
+                        # 直接停止（退出码 2），不能把它当成普通拒绝继续。
+                        approval_stop = ("stopped", "approval_eof", 2)
+                        break
+                    if code == "approval_unavailable" \
+                            and approval_unavailable_blocks:
+                        # 非交互 exec 无审批路径：直接阻断（退出码 3）。
+                        approval_stop = ("blocked", "approval_unavailable", 3)
                         break
                 if tool_records:
                     # 同一回合的全部工具调用/观察作为完整交互组进入历史，
                     # 后续预算丢弃时整组保留或整组丢弃，不拆半组。
                     history.append({"turn": step_no,
                                     "tool_calls": tool_records})
+                if approval_stop is not None:
+                    stop_status, stop_reason, stop_code = approval_stop
+                    transition("step", step_sm, stop_status, stop_reason,
+                               step_no)
+                    status, reason, exit_code = stop_status, stop_reason, stop_code
+                    transition("run", sm, stop_status, stop_reason, 0)
+                    break
                 if budget_stop:
                     transition("step", step_sm, "stopped", "max_tool_calls",
                                step_no)
@@ -358,7 +400,15 @@ def run_exec(model, task, root, sandbox, full_auto, *, approver=None,
                 break
             final_message = message
             transition("step", step_sm, "completed", "done", step_no)
-            transition("run", sm, "completed", "done", 0)
+            if denied_since_success:
+                # 模型收尾前最后一次拒绝之后没有任何 status=ok 观察：任务以
+                # blocked_after_denial 结束（退出码 3），保留答复供核对。
+                status = "blocked"
+                reason = "blocked_after_denial"
+                exit_code = 3
+                transition("run", sm, "blocked", "blocked_after_denial", 0)
+            else:
+                transition("run", sm, "completed", "done", 0)
             break
     except Exception:
         if current_step_sm is not None \

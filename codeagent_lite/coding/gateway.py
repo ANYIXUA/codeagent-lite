@@ -51,6 +51,7 @@ from .approval import (
 )
 from .audit import AuditError, canonical_json, sha256_hex
 from .ledger import Ledger
+from .tools.command import finalize_command
 from .tools import (
     ToolError,
     envelope_error,
@@ -82,6 +83,9 @@ def command_kind(arguments):
     args = arguments.get("args")
     if not isinstance(command, str):
         return ""
+    # pytest 没有固定子命令，首个参数可能就是私有测试路径。
+    if command == "pytest":
+        return command
     parts = [command]
     if isinstance(args, list) and args and isinstance(args[0], str):
         parts.append(args[0])
@@ -268,6 +272,9 @@ class CodingGateway:
         self._decision(dispatch_id, tool, "budget_precheck", "allow", "ok")
 
         # 审计已降级时，写操作/命令在审批前 fail-closed，不浪费用户确认。
+        if tool == "run_command" and self._audit is None:
+            # 处理器已能启动真实进程，缺少审计端口也必须按写入失败处理。
+            self._degrade()
         if tool in WRITE_TOOLS and not self._audit_ok:
             return self._finish_denied(dispatch_id, tool, "execute",
                                        "audit_unavailable")
@@ -350,8 +357,18 @@ class CodingGateway:
             "target_summary": _target_summary(tool, arguments),
             "sandbox": self.sandbox,
         }
-        persisted = self._emit(executing_event)
-        if tool in WRITE_TOOLS and (not persisted or not self._audit_ok):
+        # 串行预检已通过。先审计本次预计用量与执行意图，两条都成功后才扣费，
+        # 否则预算事件写失败也可能让命令在审计降级下启动。
+        self._emit({
+            "event": "budget_charge",
+            "dispatch_id": dispatch_id,
+            "tool": tool,
+            "used": self.ledger.tool_calls_used + 1,
+            "limit": self.ledger.max_tool_calls,
+        })
+        if self._audit_ok:
+            self._emit(executing_event)
+        if tool in WRITE_TOOLS and not self._audit_ok:
             return self._finish_denied(dispatch_id, tool, "execute",
                                        "audit_unavailable")
 
@@ -359,13 +376,6 @@ class CodingGateway:
                                             dispatch_id=dispatch_id, tool=tool):
             return self._finish_denied(dispatch_id, tool, "budget_precheck",
                                        "max_tool_calls")
-        self._emit({
-            "event": "budget_charge",
-            "dispatch_id": dispatch_id,
-            "tool": tool,
-            "used": self.ledger.tool_calls_used,
-            "limit": self.ledger.max_tool_calls,
-        })
 
         handler = self.registry.handler_for_gateway(tool)
         started = time.monotonic()
@@ -391,11 +401,8 @@ class CodingGateway:
             observation = envelope_error("tool_error")
 
         # 统一观察出口：≤32 KiB 原样，超限走摘要+归档（REQ-22）。
-        try:
-            observation = finalize_observation(observation, dispatch_id,
-                                               self.session_id)
-        except ImportError:
-            pass
+        finalize = finalize_command if tool == "run_command" else finalize_observation
+        observation = finalize(observation, dispatch_id, self.session_id)
         data = observation.get("data")
         if not isinstance(data, dict):
             data = {}

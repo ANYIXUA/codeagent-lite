@@ -220,7 +220,8 @@ class ToolRegistry:
                 self._handlers[name] = handler
 
     def _default_handlers(self):
-        handlers = {}
+        from .command import build_run_command_handler
+        handlers = {"run_command": build_run_command_handler(self.root, self.sandbox)}
         try:
             from .read import build_read_handlers
             handlers.update(build_read_handlers(self.root, self.sandbox))

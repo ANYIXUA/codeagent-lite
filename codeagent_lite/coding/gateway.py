@@ -408,10 +408,17 @@ class CodingGateway:
         files_changed_count = len(files_changed) if isinstance(files_changed, list) else 0
         observation_bytes = len(json_bytes(observation))
 
+        # 观察的稳定状态/错误码（安全短字符串，不含正文）也记入 tool_finished，
+        # 供规则式 Verifier 区分成功补丁与 patch_write_failed/tool_error：
+        # 失败补丁不能重置证据边界，只有 status=ok 的 apply_patch 才算成功。
+        obs_status = observation.get("status")
+        obs_code = observation.get("code")
         self._emit({
             "event": "tool_finished",
             "dispatch_id": dispatch_id,
             "tool": tool,
+            "status": obs_status if isinstance(obs_status, str) else None,
+            "code": obs_code if isinstance(obs_code, str) else None,
             "duration_ms": int(duration_ms),
             "exit_code": exit_code,
             "timed_out": timed_out,

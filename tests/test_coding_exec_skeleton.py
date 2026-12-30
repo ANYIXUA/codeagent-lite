@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -80,8 +81,10 @@ class JsonOutput(ExecTestCase):
         self.assertEqual(diff["baseline"]["summary"], {
             "files_changed": 0, "added": 0, "removed": 0,
             "truncated": False, "omitted_sensitive": 0,
+            "digest": hashlib.sha256(b"").hexdigest(),
         })
-        self.assertEqual(diff["baseline"]["diff"], "")
+        self.assertEqual(diff["baseline"]["hashes"], {})
+        self.assertNotIn("diff", diff["baseline"])
         self.assertIs(diff["baseline"]["truncated"], False)
         self.assertIs(diff["truncated"], False)
         self.assertIsInstance(data["ledger"], list)
@@ -190,10 +193,19 @@ class Offline(ExecTestCase):
         real_run = subprocess.run
         calls = []
 
+        def allowed(argv):
+            if argv[:3] == ["git", "rev-parse", "--show-toplevel"]:
+                return True
+            # T23/T24 的基线/最终 diff 只通过固定参数的只读 git 子命令捕获。
+            if argv[:4] == ["git", "--no-pager", "-c", "core.quotepath=false"]:
+                return len(argv) > 4 and argv[4] in (
+                    "rev-parse", "diff", "ls-files")
+            return False
+
         def guarded(*args, **kwargs):
             argv = list(args[0]) if args else []
             calls.append(argv)
-            if argv[:3] != ["git", "rev-parse", "--show-toplevel"]:
+            if not allowed(argv):
                 raise AssertionError(f"unexpected subprocess: {argv}")
             return real_run(*args, **kwargs)
 
@@ -206,8 +218,7 @@ class Offline(ExecTestCase):
         self.assertEqual(err, "")
         self.assertEqual(len(out.splitlines()), 1)
         self.assertIsInstance(json.loads(out), dict)
-        self.assertTrue(all(call[:3] == ["git", "rev-parse", "--show-toplevel"]
-                            for call in calls))
+        self.assertTrue(all(allowed(call) for call in calls))
         self.assertNoSession()
 
 

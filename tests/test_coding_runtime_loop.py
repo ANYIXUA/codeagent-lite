@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -42,6 +43,9 @@ class RuntimeLoopTestCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = str(Path(self._tmp.name) / "repo")
         Path(self.root).mkdir()
+        # T24 起运行结束都要只读捕获最终 diff，测试夹具准备为 Git 工作区。
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True,
+                       capture_output=True)
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -122,9 +126,11 @@ class MultiToolTurn(RuntimeLoopTestCase):
             [call["observation"]["data"]["marker"] for call in calls],
             ["LIST_MARKER", "READ_MARKER", "SEARCH_MARKER"],
         )
-        self.assertEqual([event["dispatch_id"] for event in result.ledger],
+        tool_events = [event for event in result.ledger
+                       if event.get("stage") != "final_capture"]
+        self.assertEqual([event["dispatch_id"] for event in tool_events],
                          [1, 2, 3])
-        self.assertEqual([event["tool"] for event in result.ledger],
+        self.assertEqual([event["tool"] for event in tool_events],
                          ["list_files", "read_file", "search_text"])
 
     def test_rejected_call_does_not_block_other_calls_in_same_turn(self):
@@ -169,10 +175,12 @@ class MultiToolTurn(RuntimeLoopTestCase):
         self.assertEqual(observations[1]["observation"]["data"]["marker"], "READ_OK")
         self.assertEqual(observations[2]["observation"]["status"], "ok")
         self.assertEqual(observations[2]["observation"]["data"]["marker"], "LIST_OK")
-        self.assertEqual([event["dispatch_id"] for event in result.ledger],
+        tool_events = [event for event in result.ledger
+                       if event.get("stage") != "final_capture"]
+        self.assertEqual([event["dispatch_id"] for event in tool_events],
                          [1, 2, 3])
         # 被拒调用不扣预算；两个只读调用各扣一次。
-        self.assertEqual([event["charge"] for event in result.ledger],
+        self.assertEqual([event["charge"] for event in tool_events],
                          [0, 1, 1])
 
 
@@ -201,7 +209,9 @@ class ToolErrorAndInternalFailure(RuntimeLoopTestCase):
             "observation"]
         self.assertEqual(observation["status"], "error")
         self.assertEqual(observation["code"], "tool_error")
-        self.assertEqual([event["code"] for event in result.ledger], ["ok"])
+        tool_events = [event for event in result.ledger
+                       if event.get("stage") != "final_capture"]
+        self.assertEqual([event["code"] for event in tool_events], ["ok"])
         self.assertFalse(any(event.get("code") == "internal_error"
                              for event in audit.events))
 
@@ -355,7 +365,8 @@ class BudgetStops(RuntimeLoopTestCase):
         self.assertEqual(result.exit_code, 2)
         self.assertEqual(model.calls, [])
         self.assertEqual(handler_calls, [])
-        self.assertEqual(result.ledger, [])
+        self.assertEqual([event for event in result.ledger
+                          if event.get("stage") != "final_capture"], [])
         transitions = [(event.get("scope"), event.get("from"), event.get("to"),
                         event.get("reason"))
                        for event in audit.events

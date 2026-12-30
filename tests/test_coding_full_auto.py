@@ -111,7 +111,11 @@ class FullAutoScope(FullAutoTestCase):
         self.assertEqual(data["final_message"], "applied")
 
         # 敏感与越界在策略阶段拒绝；策略内 update/create 直接执行无需审批。
-        ledger = data["ledger"]
+        # 过滤 T24 新增的内部最终 diff 捕获事件，只核对工具派发账本。
+        self.assertTrue(any(event.get("stage") == "final_capture"
+                            for event in data["ledger"]))
+        ledger = [event for event in data["ledger"]
+                  if event.get("stage") != "final_capture"]
         self.assertEqual([event["code"] for event in ledger],
                          ["sensitive_file_denied", "out_of_scope", "ok", "ok"])
         self.assertEqual([event["executed"] for event in ledger],
@@ -164,9 +168,11 @@ class FullAutoScope(FullAutoTestCase):
         self.assertEqual(data["reason"], "blocked_after_denial")
         self.assertEqual(data["exit_code"], 3)
         self.assertIs(data["full_auto"], True)
-        self.assertEqual([event["code"] for event in data["ledger"]],
+        tool_events = [event for event in data["ledger"]
+                       if event.get("stage") != "final_capture"]
+        self.assertEqual([event["code"] for event in tool_events],
                          ["sandbox_denied", "sandbox_denied"])
-        for event in data["ledger"]:
+        for event in tool_events:
             self.assertEqual(event["stage"], "permission")
             self.assertFalse(event["executed"])
             self.assertEqual(event["charge"], 0)
@@ -207,10 +213,12 @@ class FullAutoScope(FullAutoTestCase):
         self.assertEqual(data["reason"], "blocked_after_denial")
         self.assertEqual(data["exit_code"], 3)
         self.assertIs(data["full_auto"], True)
-        self.assertEqual([event["code"] for event in data["ledger"]],
+        tool_events = [event for event in data["ledger"]
+                       if event.get("stage") != "final_capture"]
+        self.assertEqual([event["code"] for event in tool_events],
                          ["out_of_scope", "sensitive_file_denied",
                           "command_not_allowed"])
-        for event in data["ledger"]:
+        for event in tool_events:
             self.assertEqual(event["decision"], "deny")
             self.assertFalse(event["executed"])
             self.assertEqual(event["charge"], 0)
@@ -258,10 +266,12 @@ class FullAutoScope(FullAutoTestCase):
                     data = json.loads(out)
                     self.assertIs(data["full_auto"], True)
                     self.assertEqual(data["status"], "blocked")
+                    tool_events = [event for event in data["ledger"]
+                                   if event.get("stage") != "final_capture"]
                     self.assertEqual(
-                        [event["code"] for event in data["ledger"]],
+                        [event["code"] for event in tool_events],
                         ["out_of_scope", "sensitive_file_denied"])
-                    for event in data["ledger"]:
+                    for event in tool_events:
                         self.assertFalse(event["executed"])
                         self.assertEqual(event["charge"], 0)
                 else:

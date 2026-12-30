@@ -280,6 +280,9 @@ class StateMachine(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = str(Path(tmp.name))
+        # T24 起运行结束都要只读捕获最终 diff，临时工作区需为 Git 仓库。
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True,
+                       capture_output=True)
         audit = RecordingAudit()
         handlers = {
             "apply_patch": lambda args: envelope_ok({

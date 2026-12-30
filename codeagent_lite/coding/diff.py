@@ -395,6 +395,21 @@ def _read_file_state(abs_path):
     return payload, _sha256_bytes(payload), workspace.is_binary(payload[:8192])
 
 
+def _binary_file_hash(abs_path):
+    """只为基线二进制摘要读取内容哈希；先用首 8 KiB 判定，避免读大文本文件。"""
+    if not os.path.isfile(abs_path) or _is_link_path(abs_path):
+        return None
+    try:
+        with open(abs_path, "rb") as handle:
+            head = handle.read(8192)
+            if not workspace.is_binary(head):
+                return None
+            payload = head + handle.read()
+    except OSError:
+        return None
+    return _sha256_bytes(payload)
+
+
 def _collect_current(root, mode="workspace-write"):
     """只读采集当前工作区状态、内容 diff 段与内容哈希（内部不直接输出）。"""
     root = os.fspath(root)
@@ -471,6 +486,32 @@ def _collect_current(root, mode="workspace-write"):
         statuses.append({"path": rel, "status": "untracked",
                          "binary": bool(state[2])})
 
+    # 基线清单里保留已跟踪的安全二进制文件（即使相对 HEAD 未改动），并记录其
+    # 内容哈希：二进制在展示中只能以摘要表示，基线段需要它才能在会话中二进制被
+    # 改写时判断“原本是干净文件被改”还是“叠加在基线改动上”；未改动的文本
+    # 文件仍不进入基线状态清单，避免把整库文件都算作基线改动。
+    proc, error = _call(root, ["ls-files", "-z"])
+    if error:
+        raise DiffCaptureError(error)
+    if proc.returncode != 0:
+        raise DiffCaptureError("diff_unavailable")
+    tracked_names = sorted(
+        part for part in
+        proc.stdout.decode("utf-8", errors="replace").split("\x00") if part)
+    seen_paths = {entry["path"] for entry in statuses}
+    for rel in tracked_names:
+        if rel in seen_paths:
+            continue
+        abs_path = os.path.join(root, *rel.split("/"))
+        if workspace.is_sensitive(rel) or _is_link_path(abs_path):
+            continue
+        digest = _binary_file_hash(abs_path)
+        if digest is None:
+            continue
+        hashes[rel] = digest
+        binary_flags[rel] = True
+        statuses.append({"path": rel, "status": "unchanged", "binary": True})
+
     statuses.sort(key=lambda item: item["path"])
     full_diff = "".join(ordered_sections)
     added, removed = _count_diff_lines(ordered_sections)
@@ -491,8 +532,11 @@ def capture_baseline(root, mode="workspace-write"):
     current = _collect_current(root, mode)
     diff_bytes = current["diff"].encode("utf-8")
     truncated = len(diff_bytes) > DIFF_LIMIT
+    changed_count = sum(
+        1 for entry in current["status"]
+        if entry.get("status") != "unchanged")
     summary = {
-        "files_changed": len(current["status"]),
+        "files_changed": changed_count,
         "added": int(current["added"]),
         "removed": int(current["removed"]),
         "truncated": bool(truncated),
@@ -534,18 +578,29 @@ def attribute_session_changes(baseline, current):
         if not path:
             continue
         status = raw_entry.get("status", "modified")
+        if status == "unchanged":
+            continue
         current_hash = current_hashes.get(path)
         if path in baseline_statuses:
             baseline_hash = baseline_hashes.get(path)
-            if baseline_hash is not None and current_hash is not None \
-                    and current_hash == baseline_hash:
-                baseline_only.append(path)
-                continue
-            if baseline_hash is None and current_hash is None \
-                    and status == baseline_statuses.get(path):
-                baseline_only.append(path)
-                continue
-            kind = "modified_on_baseline"
+            base_status = baseline_statuses.get(path)
+            if base_status in ("unchanged", "clean"):
+                # 基线时干净的文件被会话修改：属于“本次会话改动”，不标注
+                # “叠加在基线改动上”。
+                if baseline_hash is not None and current_hash == baseline_hash:
+                    baseline_only.append(path)
+                    continue
+                kind = "modified"
+            else:
+                if baseline_hash is not None and current_hash is not None \
+                        and current_hash == baseline_hash:
+                    baseline_only.append(path)
+                    continue
+                if baseline_hash is None and current_hash is None \
+                        and status == base_status:
+                    baseline_only.append(path)
+                    continue
+                kind = "modified_on_baseline"
         elif status in ("untracked", "added"):
             kind = "created"
         else:
@@ -580,4 +635,65 @@ def attribute_session_changes(baseline, current):
         "modified_on_baseline": modified_on_baseline,
         "baseline_only": baseline_only,
         "omitted_sensitive": session_omitted,
+    }
+
+
+# 为什么最终捕获仍走内部只读路径而不经网关/审批：任务结束时的最终 diff 是
+# 运行时必须完成的取证动作，不是模型发起的工具调用；经审批或扣预算会让模型
+# 用“拒绝审批/耗尽预算”阻止用户看到真实改动，也违反 REQ-15/AC-04。它只读
+# 采集、只记内部账本事件与审计事件，不产生副作用。
+#
+# 为什么最终展示只保留两段且基线不含完整 diff 全文：基线可能包含大量无关
+# 未提交改动与敏感上下文，输出层只需要状态清单、摘要与按文件哈希来区分
+# “本次会话改动”和“会话开始前已存在的改动”；完整基线 diff 既不进入 JSON，
+# 也不进入会话头，避免二次扩散与输出膨胀。
+#
+# 为什么最终展示 diff 超过 256 KiB 直接截断并标记：人读/JSON 输出必须有确定
+# 上界，避免超大 diff 拖垮终端或调用方；截断按 UTF-8 字节边界进行，避免拆坏
+# 多字节字符。敏感文件已在采集阶段整段省略并计数，两段都不会输出其路径或正文。
+def capture_final(root, baseline, mode="workspace-write"):
+    """采集最终 diff，按基线与内容哈希归属本次会话改动并限制 256 KiB。"""
+    current = _collect_current(root, mode)
+    attributed = attribute_session_changes(baseline or {}, current)
+    remaining = FINAL_DIFF_LIMIT
+    session_truncated = False
+    files = []
+    for entry in attributed["files"]:
+        text = entry.get("diff", "")
+        if not isinstance(text, str):
+            text = ""
+        encoded = text.encode("utf-8")
+        entry_truncated = False
+        if len(encoded) > remaining:
+            text = encoded[:max(0, remaining)].decode("utf-8", errors="ignore")
+            entry_truncated = True
+            session_truncated = True
+        used = len(text.encode("utf-8"))
+        remaining = max(0, remaining - used)
+        item = dict(entry)
+        item["diff"] = text
+        item["truncated"] = entry_truncated
+        files.append(item)
+
+    session_diff = "".join(entry["diff"] for entry in files)
+    baseline_status = [
+        dict(entry) for entry in (baseline or {}).get("status") or []
+        if isinstance(entry, dict)
+    ]
+    baseline_summary = dict((baseline or {}).get("summary") or {})
+    baseline_out = {
+        "status": baseline_status,
+        "summary": baseline_summary,
+        "hashes": dict((baseline or {}).get("hashes") or {}),
+        "truncated": bool((baseline or {}).get("truncated")),
+    }
+    return {
+        "session": {
+            "files": files,
+            "diff": session_diff,
+            "truncated": bool(session_truncated),
+            "omitted_sensitive": int(attributed.get("omitted_sensitive", 0)),
+        },
+        "baseline": baseline_out,
+        "truncated": bool(session_truncated or baseline_out["truncated"]),
     }

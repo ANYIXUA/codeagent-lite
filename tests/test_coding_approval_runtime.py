@@ -57,6 +57,9 @@ class ApprovalRuntimeTestCase(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.root = self.tmp / "repo"
         self.root.mkdir()
+        # T24 起运行结束都要只读捕获最终 diff，测试夹具准备为 Git 工作区。
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True,
+                       capture_output=True)
         (self.root / "a.txt").write_text("x\n", encoding="utf-8")
         (self.root / "b.txt").write_text("x\n", encoding="utf-8")
         (self.root / "notes.txt").write_text("notes\n", encoding="utf-8")
@@ -452,7 +455,8 @@ class ApprovalTermination(CliApprovalCase):
                 self.assertEqual(data["exit_code"], 3)
                 self.assertNotIn("Traceback", stdout + stderr)
                 self.assertEqual(len(model.calls), 1)
-                denied = data["ledger"][-1]
+                denied = [event for event in data["ledger"]
+                          if event.get("code") == "approval_unavailable"][-1]
                 self.assertEqual(denied["tool"], request["tool"])
                 self.assertEqual(denied["stage"], "approval")
                 self.assertEqual(denied["code"], "approval_unavailable")
@@ -702,7 +706,9 @@ class ApprovalTermination(CliApprovalCase):
         self.assertEqual(model_calls_during_wait, [1])
         self.assertEqual(len(model.calls), 2)
         self.assertEqual(handler_calls, ["apply_patch", "read_file"])
-        self.assertEqual([event["charge"] for event in result.ledger],
+        tool_events = [event for event in result.ledger
+                       if event.get("stage") != "final_capture"]
+        self.assertEqual([event["charge"] for event in tool_events],
                          [1, 1])
 
 

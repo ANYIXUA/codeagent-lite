@@ -201,10 +201,13 @@ class ReadonlyE2ETestCase(unittest.TestCase):
         self.assertEqual(data["reason"], "completed")
         self.assertEqual(data["final_message"], "readonly survey complete")
         tools = ["list_files", "read_file", "search_text", "git_diff"]
-        self.assertEqual([event["tool"] for event in data["ledger"]], tools)
-        self.assertEqual([event["dispatch_id"] for event in data["ledger"]],
+        # 过滤 T24 新增的内部最终 diff 捕获事件，只核对工具派发账本。
+        tool_events = [event for event in data["ledger"]
+                       if event.get("stage") != "final_capture"]
+        self.assertEqual([event["tool"] for event in tool_events], tools)
+        self.assertEqual([event["dispatch_id"] for event in tool_events],
                          [1, 2, 3, 4])
-        for event in data["ledger"]:
+        for event in tool_events:
             self.assertEqual(event["decision"], "allow")
             self.assertEqual(event["stage"], "execute")
             self.assertEqual(event["code"], "ok")

@@ -227,7 +227,7 @@ class ToolRegistry:
         except ImportError:
             pass
         try:
-            from .diff import build_git_diff_handler
+            from ..diff import build_git_diff_handler
             handlers["git_diff"] = build_git_diff_handler(self.root, self.sandbox)
         except ImportError:
             pass

@@ -111,6 +111,19 @@ class JsonOutput(ExecTestCase):
         self.assertEqual(json.loads(out)["ledger"],
                          [{"seq": 1, "turn": 1, "tool": "read_file"}])
 
+    def test_exec_json_top_level_field_set_has_repo_root_and_no_root(self):
+        code, out, err = run(["exec", "--model", "mock", "--json", "task"])
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        data = json.loads(out)
+        # REQ-12 清单 + repo_root + verifier/warnings；顶层不得再出现 root。
+        self.assertEqual(set(data), {
+            "version", "session_id", "repo_root", "status", "reason",
+            "exit_code", "full_auto", "final_message", "diff", "ledger",
+            "warnings", "verifier",
+        })
+        self.assertNotIn("root", data)
+
     def test_exec_json_has_no_ansi_or_extra_output(self):
         code, out, err = run(["exec", "--model", "mock", "--json", "task"])
         self.assertEqual(code, 0)

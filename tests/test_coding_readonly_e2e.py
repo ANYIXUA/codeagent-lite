@@ -121,7 +121,7 @@ class ReadonlyE2ETestCase(unittest.TestCase):
         self.assertEqual(data["reason"], "completed")
         self.assertEqual(data["exit_code"], 0)
         self.assertEqual(data["repo_root"], toplevel)
-        self.assertEqual(data["root"], toplevel)
+        self.assertNotIn("root", data)
         self.assertEqual(model.calls[0][0]["root"], toplevel)
 
         # 相对路径 "notes.txt" 必须按仓库根解析，而不是按启动子目录解析。

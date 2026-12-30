@@ -1,10 +1,16 @@
-"""002 只读工具处理器：`list_files` 与 `read_file`。
+"""002 只读工具处理器：`list_files`、`read_file` 与 `search_text`。
 
 为什么跳过敏感文件、`.git` 且不跟随符号链接：只读工具的输出会直接进入模型
 上下文；敏感文件（`.env`、私钥、`.ssh` 等）与 `.git` 内部对象不应暴露给模型，
 而符号链接（以及 Windows 目录联接）可能指向仓库外或敏感文件，跟随它等于绕过
 路径校验。因此列目录只把链接标为 `symlink` 且不递归，读文件则在网关预检与
 处理器内两次做真实路径校验。
+
+为什么 `search_text` 只做字面量、大小写敏感匹配而不做正则：正则会带来灾难性
+回溯与跨平台语义差异；字面量查找线性、确定、可复现。搜索还跳过二进制、敏感
+文件、`.git` 与大于 1 MiB 的文件，避免把不可读/不应读的内容带进匹配结果；
+扫描最多 5000 个文件、每行只保留前 500 字符、观察含信封不超过 32 KiB，都是
+为了给模型上下文与输出设确定上限。
 
 为什么在处理器内也再截断到含信封 32 KiB：工具层观察最终会进入上下文与审计；
 即使网关层还有统一的 32 KiB 截断/摘要出口，处理器自己先按内容字节与行数
@@ -15,9 +21,10 @@
 `old_text` 匹配失败或写入混合换行。因此按字节解码后直接按行保留 `\\r\\n`/`\\n`。
 """
 
+import fnmatch
 import os
 
-from .. import workspace
+from .. import policy, workspace
 from ..workspace import WorkspaceError
 from .common import envelope_error, envelope_ok, fit_observation
 
@@ -193,10 +200,121 @@ def _read_file_handler(root, sandbox):
     return handler
 
 
+def _glob_match(rel, pattern):
+    """glob 匹配：含 `/` 时按仓库相对路径匹配，否则只匹配文件名。"""
+    if "/" in pattern:
+        return fnmatch.fnmatchcase(rel, pattern)
+    return fnmatch.fnmatchcase(rel.rsplit("/", 1)[-1], pattern)
+
+
+def _walk_files(abs_dir, rel_dir):
+    """确定顺序遍历普通文件；不跟随链接，跳过 `.git` 与敏感路径。"""
+    try:
+        with os.scandir(abs_dir) as iterator:
+            items = sorted(iterator, key=lambda item: item.name)
+    except OSError:
+        return
+    for entry in items:
+        name = entry.name
+        rel = name if rel_dir in ("", ".") else f"{rel_dir}/{name}"
+        if name.casefold() == ".git" or workspace.is_sensitive(rel):
+            continue
+        if _is_link(entry):
+            continue
+        try:
+            is_dir = entry.is_dir(follow_symlinks=False)
+        except OSError:
+            continue
+        if is_dir:
+            yield from _walk_files(entry.path, rel)
+        else:
+            yield entry.path, rel
+
+
+def _search_text_handler(root, sandbox):
+    def handler(arguments):
+        query = arguments.get("query")
+        # 字面量查询不做正则：避免回溯风险，也避免把元字符解释成模式。
+        if not isinstance(query, str) or not query or len(query) > 200:
+            return envelope_error("invalid_query")
+        raw = arguments.get("path", ".")
+        validated, code = _validate(raw, root, sandbox)
+        if code:
+            return envelope_error(code)
+        pattern = arguments.get("glob")
+        if pattern is not None:
+            glob_code = policy.validate_glob(pattern, root, sandbox)
+            if glob_code:
+                return envelope_error(glob_code)
+        max_results = arguments.get("max_results", 50)
+        abs_path = validated.abs_path
+        if not os.path.exists(abs_path):
+            return envelope_error("path_not_found")
+        if os.path.isdir(abs_path):
+            files = _walk_files(abs_path, validated.rel_path)
+        elif os.path.isfile(abs_path):
+            files = iter([(abs_path, validated.rel_path)])
+        else:
+            return envelope_error("path_not_found")
+
+        matches = []
+        truncated = False
+        scanned = 0
+        stop = False
+        for file_abs, rel in files:
+            if pattern is not None and not _glob_match(rel, pattern):
+                continue
+            # 扫描文件数上限：超过 5000 个候选文件即停止并标记截断。
+            if scanned >= 5000:
+                truncated = True
+                break
+            scanned += 1
+            try:
+                if os.path.getsize(file_abs) > MAX_FILE_BYTES:
+                    continue
+                with open(file_abs, "rb") as handle:
+                    head = handle.read(BINARY_SNIFF_BYTES)
+                    if workspace.is_binary(head):
+                        continue
+                    payload = head + handle.read()
+            except OSError:
+                continue
+            text = payload.decode("utf-8", errors="replace")
+            for line_no, line in enumerate(text.splitlines(), start=1):
+                start = 0
+                while True:
+                    index = line.find(query, start)
+                    if index < 0:
+                        break
+                    if len(matches) >= max_results:
+                        truncated = True
+                        stop = True
+                        break
+                    matches.append({
+                        "path": rel,
+                        "line": line_no,
+                        "column": index + 1,
+                        "text": line[:500],
+                    })
+                    start = index + 1
+                if stop:
+                    break
+            if stop:
+                break
+        matches.sort(key=lambda item: (item["path"], item["line"],
+                                       item["column"]))
+        return fit_observation(envelope_ok({
+            "matches": matches,
+            "truncated": truncated,
+        }))
+    return handler
+
+
 def build_read_handlers(root, sandbox):
     """构造只读文件工具处理器表；处理器引用只交给注册表/网关。"""
     root = os.fspath(root)
     return {
         "list_files": _list_files_handler(root, sandbox),
         "read_file": _read_file_handler(root, sandbox),
+        "search_text": _search_text_handler(root, sandbox),
     }

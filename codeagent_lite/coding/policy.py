@@ -24,6 +24,7 @@ danger-full-access 也不允许改工作区外文件；这条边界独立于读/
 
 import os
 import re
+import shutil
 
 from . import workspace
 from .workspace import WorkspaceError
@@ -121,209 +122,179 @@ def check_arguments(tool, arguments, root, sandbox):
             return None
         if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
             return None
-        cwd = arguments.get("cwd")
-        if isinstance(cwd, str):
-            code = _validate_path_code(cwd, root, sandbox, cwd=True)
-            if code:
-                return code
-        return check_command(command, args, root, sandbox)
+        cwd = arguments.get("cwd", ".")
+        if not isinstance(cwd, str):
+            return None
+        return check_command(command, args, root, sandbox, cwd=cwd)
     return None
 
 
-def _arg_path_code(arg, root, sandbox):
-    if "\x00" in arg or any(ord(ch) < 32 for ch in arg):
-        return "command_not_allowed"
-    # 含冒号参数（git rev:path、Windows ADS 等）一律拒绝。
-    if ":" in arg:
-        return "command_not_allowed"
-    segments = re.split(r"[/\\=]", arg)
-    for segment in segments:
-        if workspace.is_sensitive(segment):
-            return "sensitive_file_denied"
-    posix = arg.replace("\\", "/")
-    looks_like_path = ("/" in posix or "\\" in arg or arg.startswith(".")
-                       or posix.startswith("/") or re.match(r"^[A-Za-z]:", arg))
-    if not looks_like_path:
-        return None
-    if any(seg == ".." for seg in posix.split("/")):
-        return "out_of_scope"
-    if posix.startswith("/"):
-        if sandbox != "danger-full-access":
-            return "out_of_scope"
-        return _validate_path_code(arg, root, sandbox)
-    return _validate_path_code(arg, root, sandbox)
-
-
-def _option_values(args, options_with_value):
-    """把 --opt value 形式归一为 (option, value) 检查；返回剩余 token 列表或错误。"""
-    tokens = []
-    i = 0
-    while i < len(args):
-        token = args[i]
-        if token in options_with_value:
-            if i + 1 >= len(args):
-                return None, "command_not_allowed"
-            tokens.append((token, args[i + 1]))
-            i += 2
-            continue
-        tokens.append((token, None))
-        i += 1
-    return tokens, None
-
-
-def _check_pytest_args(args):
-    allowed_flags = {"-q", "-v", "-x", "-s"}
-    allowed_tb = {"--tb=short", "--tb=long", "--tb=line"}
-    i = 0
-    while i < len(args):
-        token = args[i]
-        if token in allowed_flags or token in allowed_tb:
-            i += 1
-            continue
-        if token.startswith("--maxfail="):
-            if not token[len("--maxfail="):].isdigit():
-                return "command_not_allowed"
-            i += 1
-            continue
-        if token in ("-k", "-m"):
-            if i + 1 >= len(args):
-                return "command_not_allowed"
-            i += 2
-            continue
-        if token.startswith("-p") or token == "--pyargs":
-            return "command_not_allowed"
-        if token.startswith("-"):
-            return "command_not_allowed"
-        i += 1
-    return None
-
-
-def check_command(command, args, root, sandbox):
-    """7.4 命令白名单的基础匹配器；未列出的组合一律 command_not_allowed。"""
-    if not isinstance(command, str) or not command:
-        return "command_not_allowed"
-    if "/" in command or "\\" in command or ":" in command:
-        return "command_not_allowed"
+def resolve_executable(command):
+    """只查显式 PATH 目录，避免 Windows 的隐式当前目录搜索命中仓库伪造的垫片。"""
     if command not in _COMMAND_NAMES:
-        return "command_not_allowed"
-    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
-        return "command_not_allowed"
-    # 参数侧路径/敏感检查对所有白名单命令统一生效。
-    for arg in args:
-        code = _arg_path_code(arg, root, sandbox)
+        return None
+    name = command
+    if os.name == "nt":
+        # npm.cmd 仍可能经系统批处理解释器，只允许固定的 test / --silent。
+        # 这里限制启动形态，不提供 OS 沙箱或对仓库测试代码的隔离。
+        name += ".cmd" if command == "npm" else ".exe"
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        if not directory or not os.path.isabs(directory):
+            continue
+        candidate = os.path.join(directory, name)
+        found = shutil.which(candidate)
+        if found and os.path.normcase(found) == os.path.normcase(candidate):
+            return found
+    return None
+
+
+def _sensitive_segment(text):
+    # Windows 会丢弃段尾空格和点；目录名也要逐段查，不能只看末尾文件名。
+    return any(workspace.is_sensitive(part.rstrip(" ."))
+               for part in re.split(r"[/\\:=]", text))
+
+
+def command_cwd(raw, root, sandbox):
+    try:
+        cwd = workspace.validate_path(raw, root, sandbox)
+    except WorkspaceError:
+        return None
+    if _sensitive_segment(raw) or _sensitive_segment(cwd.abs_path):
+        return None
+    return cwd
+
+
+_DENIED = "command_not_allowed"
+_GIT_FLAGS = {
+    "status": {"--short", "-s", "--branch", "-b", "--porcelain"},
+    "log": {"--oneline", "--decorate", "--stat", "--name-only"},
+    "show": {"--oneline", "--stat", "--name-only", "--no-patch"},
+}
+_FLAGS = {
+    "unittest": {"-v", "-q", "-f", "discover"},
+    "pytest": {"-q", "-v", "-x", "-s", "--tb=short", "--tb=long", "--tb=line"},
+    "cargo": {"-q", "--all", "--workspace", "--lib", "--bins", "--tests",
+              "--no-fail-fast"},
+    "go": {"-v", "-race", "-short"},
+}
+_VALUES = {
+    "unittest": {"-k", "-s", "-p", "-t"},
+    "pytest": {"-k", "-m"},
+    "go": {"-run"},
+    "log": {"-n"},
+}
+
+
+def _operand(token, kind, option, root, sandbox, cwd):
+    if not token.strip() or token.startswith(("-", "@")) and kind != "cargo_tail":
+        return _DENIED
+    if option == "-n":
+        return None if re.fullmatch("[0-9]+", token) else _DENIED
+    if kind == "go" and not option and not token.startswith("./"):
+        return _DENIED
+    # -k 等只取单个字面值，不把管道等独立结构当成位置参数。pytest 的
+    # @文件会在解析选项前扩展，不能让文件内容绕开这里的逐项检查。
+    literal = option in ("-k", "-m", "-run", "-p")
+    if not literal:
+        if re.search(r'[;&|<>$"!\x60()%]', token) or "=" in token:
+            return _DENIED
+        if kind in _GIT_FLAGS and re.search(r"[*?\[\]{}]", token):
+            return _DENIED
+    elif not re.search(r"[/\\:]", token) and not token.startswith("."):
+        return None
+    # 路径由子进程从 cwd 解释，裸文件名也可能是链接。把真实 cwd 拼回仓库
+    # 相对路径，避免错查根下的同名文件，同时保留绝对路径/盘符的词法拒绝。
+    if re.match(r"^(?:[A-Za-z]:|[/\\])", token):
+        path = token
+    else:
+        path = os.path.join(cwd.rel_path, token)
+    try:
+        checked = workspace.validate_path(path, root, sandbox)
+    except WorkspaceError as exc:
+        if kind in _GIT_FLAGS and exc.code == "sensitive_file_denied":
+            return _DENIED
+        return exc.code
+    if _sensitive_segment(checked.abs_path):
+        return _DENIED if kind in _GIT_FLAGS else "sensitive_file_denied"
+    return None
+
+
+def _match_arguments(kind, tokens, root, sandbox, cwd):
+    flags = _GIT_FLAGS.get(kind, _FLAGS.get(kind, set()))
+    values = _VALUES.get(kind, set())
+    # show 默认包含 patch，且 show/log 输出不按敏感文件过滤。必须显式
+    # 抑制 patch，并逐项拒绝 -p、--output、外部 diff 等未列选项。
+    if kind == "show" and not {"--stat", "--name-only", "--no-patch"}.intersection(tokens):
+        return _DENIED
+    pending = None
+    for token in tokens:
+        if pending is None:
+            if token in flags:
+                continue
+            if token in values:
+                pending = token
+                continue
+            if kind == "pytest" and re.fullmatch("--maxfail=[0-9]+", token):
+                continue
+            if kind == "go" and re.fullmatch("-count=[0-9]+", token):
+                continue
+            if kind == "cargo" and token == "--":
+                kind, flags = "cargo_tail", set()
+                continue
+        if kind == "cargo_tail" and token.startswith("-"):
+            # 分隔符后是测试程序的 argv。带值选项也要检查等号右侧的路径。
+            key, sep, value = token.partition("=")
+            if not re.fullmatch(r"--?[\w-]+", key) or key in (
+                    "-c", "-e", "-exec", "--manifest-path", "--output",
+                    "--ext-diff", "--textconv", "-Command"):
+                return _DENIED
+            if not sep:
+                continue
+            token = value
+        code = _operand(token, kind, pending, root, sandbox, cwd)
         if code:
             return code
+        pending = None
+    return _DENIED if pending else None
+
+
+def check_command(command, args, root, sandbox, *, cwd="."):
+    """7.4 只放行固定前缀及对应的选项、值和位置参数。"""
+    if command not in _COMMAND_NAMES or not isinstance(args, list):
+        return _DENIED
+    directory = command_cwd(cwd, root, sandbox)
+    if directory is None:
+        return "cwd_out_of_scope"
+    for arg in args:
+        if not isinstance(arg, str) or re.search(r"[\x00-\x1f\x7f-\x9f]", arg):
+            return _DENIED
+        # git 还能把 rev:path 当成对象读取；即使带 --stat 也能泄漏文件，
+        # 因此对所有 git 参数先封住冒号和敏感路径段。
+        if command == "git" and (":" in arg or _sensitive_segment(arg)):
+            return _DENIED
+        if _sensitive_segment(arg):
+            return "sensitive_file_denied"
 
     if command == "python":
         if len(args) < 2 or args[0] != "-m" or args[1] not in ("unittest", "pytest"):
-            return "command_not_allowed"
-        if args[1] == "unittest":
-            rest = args[2:]
-            i = 0
-            while i < len(rest):
-                token = rest[i]
-                if token in ("-v", "-q", "-f", "discover"):
-                    i += 1
-                    continue
-                if token in ("-s", "-p", "-t", "-k"):
-                    if i + 1 >= len(rest):
-                        return "command_not_allowed"
-                    i += 2
-                    continue
-                if token.startswith("-"):
-                    return "command_not_allowed"
-                i += 1
-            return None
-        return _check_pytest_args(args[2:])
-    if command == "pytest":
-        return _check_pytest_args(args)
-    if command == "npm":
+            return _DENIED
+        kind, tokens = args[1], args[2:]
+    elif command == "pytest":
+        kind, tokens = command, args
+    elif command == "git":
+        if not args or args[0] not in _GIT_FLAGS:
+            return _DENIED
+        kind, tokens = args[0], args[1:]
+    elif command == "npm":
+        if args not in (["test"], ["test", "--silent"]):
+            return _DENIED
+        kind, tokens = command, []
+    else:
         if not args or args[0] != "test":
-            return "command_not_allowed"
-        if len(args) == 1 or (len(args) == 2 and args[1] == "--silent"):
-            return None
-        return "command_not_allowed"
-    if command == "cargo":
-        if not args or args[0] != "test":
-            return "command_not_allowed"
-        allowed = {"-q", "--all", "--workspace", "--lib", "--bins", "--tests",
-                   "--no-fail-fast", "--"}
-        after_sep = False
-        for token in args[1:]:
-            if after_sep:
-                continue
-            if token == "--":
-                after_sep = True
-                continue
-            if token in allowed:
-                continue
-            if token.startswith("-"):
-                return "command_not_allowed"
-        return None
-    if command == "go":
-        if not args or args[0] != "test":
-            return "command_not_allowed"
-        i = 1
-        while i < len(args):
-            token = args[i]
-            if token in ("-v", "-race", "-short", "./..."):
-                i += 1
-                continue
-            if token == "-run":
-                if i + 1 >= len(args):
-                    return "command_not_allowed"
-                i += 2
-                continue
-            if token.startswith("-count="):
-                if not token[len("-count="):].isdigit():
-                    return "command_not_allowed"
-                i += 1
-                continue
-            if token.startswith("-"):
-                return "command_not_allowed"
-            i += 1
-        return None
-    if command == "git":
-        if not args or args[0] not in ("status", "log", "show"):
-            return "command_not_allowed"
-        sub = args[0]
-        rest = args[1:]
-        if sub == "status":
-            allowed = {"--short", "-s", "--branch", "-b", "--porcelain"}
-            for token in rest:
-                if token.startswith("-") and token not in allowed:
-                    return "command_not_allowed"
-            return None
-        if sub == "log":
-            allowed = {"--oneline", "--decorate", "--stat", "--name-only"}
-            i = 0
-            while i < len(rest):
-                token = rest[i]
-                if token in allowed:
-                    i += 1
-                    continue
-                if token == "-n":
-                    if i + 1 >= len(rest) or not rest[i + 1].isdigit():
-                        return "command_not_allowed"
-                    i += 2
-                    continue
-                if token.startswith("-"):
-                    return "command_not_allowed"
-                i += 1
-            return None
-        # git show 输出默认是 patch，且输出不做敏感过滤，因此必须带抑制 patch
-        # 的选项之一（--stat/--name-only/--no-patch），否则拒绝。
-        allowed = {"--stat", "--oneline", "--name-only", "--no-patch"}
-        suppress = False
-        for token in rest:
-            if token in ("--stat", "--name-only", "--no-patch"):
-                suppress = True
-                continue
-            if token in allowed:
-                continue
-            if token.startswith("-"):
-                return "command_not_allowed"
-        if not suppress:
-            return "command_not_allowed"
-        return None
-    return "command_not_allowed"
+            return _DENIED
+        kind, tokens = command, args[1:]
+
+    code = _match_arguments(kind, tokens, root, sandbox, directory)
+    if code:
+        return code
+    return None if resolve_executable(command) else _DENIED

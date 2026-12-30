@@ -221,8 +221,12 @@ class AuditWriter:
         event_hash = sha256_hex(prev + canonical_body)
         record["prev_hash"] = prev
         record["event_hash"] = event_hash
-        line = canonical_json(record) + "\n"
-        data = line.encode("utf-8")
+        self._persist([record])
+        return record
+
+    def _persist(self, records):
+        # 首次命令前一次性刷入已形成的链，保留原始时间、顺序和哈希。
+        data = "".join(canonical_json(row) + "\n" for row in records).encode("utf-8")
         try:
             with open(self.path, "ab") as handle:
                 handle.write(data)
@@ -230,18 +234,13 @@ class AuditWriter:
                 os.fsync(handle.fileno())
         except OSError:
             raise AuditError() from None
-        self._seq += 1
-        self._last_hash = event_hash
+        self._seq = records[-1]["seq"]
+        self._last_hash = records[-1]["event_hash"]
         self._size += len(data)
-        return record
 
 
 class MemoryAudit:
-    """内存审计端口（S2 CLI 尚未落会话文件时使用，不写磁盘）。
-
-    与 AuditWriter 保持相同的 append(event) 接口，网关不关心事件是落盘还是
-    暂存内存；S5 接入会话持久化时改用 AuditWriter 写 audit/<session-id>.jsonl。
-    """
+    """内存审计端口，与 AuditWriter 保持相同的 append(event) 接口。"""
 
     def __init__(self, session_id, run_id=1):
         self.session_id = session_id
@@ -281,3 +280,33 @@ class MemoryAudit:
         self._last_hash = event_hash
         self.records.append(record)
         return record
+
+
+class CommandAudit:
+    """没有会话文件时仍须保证命令执行意图先落盘，不能只靠内存回执。"""
+
+    def __init__(self, session_id):
+        self._port = MemoryAudit(session_id)
+        self._failed = False
+
+    def append(self, event):
+        if self._failed:
+            raise AuditError()
+        # 延续无命令任务和审批不可用时不创建会话目录的行为。白名单/沙箱
+        # 拒绝也要留痕；获准命令在预算和 tool_executing 之前切换为磁盘审计。
+        command = event.get("tool") == "run_command"
+        denied = event.get("stage") == "permission" and event.get("result") == "deny"
+        try:
+            if (isinstance(self._port, MemoryAudit) and command
+                    and (denied or event.get("stage") == "execute")):
+                sid = self._port.session_id
+                path = Path.home() / ".codeagent-lite" / "audit" / (sid + ".jsonl")
+                writer = AuditWriter(path, sid)
+                if self._port.records:
+                    writer._persist(self._port.records)
+                self._port = writer
+            return self._port.append(event)
+        except (AuditError, OSError, RuntimeError):
+            # 失败后不能重建或退回内存，否则后续命令可能越过审计降级。
+            self._failed = True
+            raise AuditError() from None

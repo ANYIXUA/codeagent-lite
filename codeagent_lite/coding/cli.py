@@ -411,10 +411,8 @@ def build_model(config):
 
 
 def build_audit(session_id):
-    """审计端口工厂：S2 使用内存审计，S5 接入落盘审计时改由本函数返回 AuditWriter。
-
-    测试通过 patch 本函数注入失败审计端口；生产不提供跳过审计或放宽 fail-closed
-    的 CLI 选项或环境变量。
-    """
-    from .audit import MemoryAudit
-    return MemoryAudit(session_id)
+    """命令执行前写入独立审计文件，不持久化会话或审批授权。"""
+    # full-auto 只预授权 ask；危险档仅放开读和命令路径，不能免除网关的
+    # 敏感与白名单检查、补丁根边界或审计。仓库代码仍以用户权限执行。
+    from .audit import CommandAudit
+    return CommandAudit(session_id)

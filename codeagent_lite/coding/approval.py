@@ -87,6 +87,9 @@ def _command_target(arguments):
     """命令目标摘要：可执行文件 + 首个/次个参数，避免输出完整 argv。"""
     command = arguments.get("command")
     args = arguments.get("args")
+    # pytest 没有固定子命令，首个参数可能是私有路径，不能当成摘要显示。
+    if command == "pytest":
+        return command
     parts = [command]
     if isinstance(args, list) and args and isinstance(args[0], str):
         parts.append(args[0])

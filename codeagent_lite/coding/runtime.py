@@ -34,7 +34,7 @@ import secrets
 import time
 
 from . import diff as diff_module
-from .audit import AuditError, MemoryAudit
+from .audit import AuditError, CommandAudit
 from .config import CodingLimits
 from .context import ContextAssembler, ContextStop
 from .gateway import CodingGateway, ToolRequest
@@ -349,7 +349,7 @@ def run_exec(model, task, root, sandbox, full_auto, *, approver=None,
             warnings.append(code)
 
     if audit_factory is None:
-        inner_audit = MemoryAudit(session_id)
+        inner_audit = CommandAudit(session_id)
     else:
         try:
             inner_audit = audit_factory(session_id)

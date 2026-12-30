@@ -62,6 +62,8 @@ def _terminate_tree(process):
 def build_run_command_handler(root, sandbox):
     def run_command(arguments):
         # 审批等待期间路径或链接可能改变，启动前再查一次，不能信任旧的解析。
+        # danger-full-access 只解除读和命令的根边界，不能跳过敏感与白名单
+        # 检查。网关的审批和审计也不能把运行仓库代码变成 OS 沙箱。
         code = policy.check_arguments("run_command", arguments, root, sandbox)
         if code:
             return envelope_error(code)

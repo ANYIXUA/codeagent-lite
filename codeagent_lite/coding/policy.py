@@ -52,16 +52,11 @@ def permission(tool, sandbox, full_auto=False):
     return "ask"
 
 
-def _validate_path_code(raw, root, sandbox, *, must_be_in_workspace=False,
-                        cwd=False):
+def _validate_path_code(raw, root, sandbox, *, must_be_in_workspace=False):
     try:
         workspace.validate_path(raw, root, sandbox,
                                 must_be_in_workspace=must_be_in_workspace)
     except WorkspaceError as exc:
-        if cwd and exc.code == "out_of_scope":
-            return "cwd_out_of_scope"
-        if cwd and exc.code == "invalid_arguments":
-            return "cwd_out_of_scope"
         return exc.code
     return None
 
@@ -186,7 +181,7 @@ _VALUES = {
 
 
 def _operand(token, kind, option, root, sandbox, cwd):
-    if not token.strip() or token.startswith(("-", "@")) and kind != "cargo_tail":
+    if not token.strip() or (token.startswith(("-", "@")) and kind != "cargo_tail"):
         return _DENIED
     if option == "-n":
         return None if re.fullmatch("[0-9]+", token) else _DENIED
@@ -202,6 +197,31 @@ def _operand(token, kind, option, root, sandbox, cwd):
             return _DENIED
     elif not re.search(r"[/\\:]", token) and not token.startswith("."):
         return None
+    # POSIX 不会把字面反斜杠当目录分隔符，不能校验 a/b 后实际传入另一个 a\b。
+    if os.name == "posix" and "\\" in token and not literal:
+        return "out_of_scope"
+    code = _check_operand_path(token, kind, root, sandbox, cwd)
+    if code or kind != "unittest" or option not in (None, "-s"):
+        return code
+    # unittest 按点分模块逐级导入包，不能只检查字面名。包目录和同名 .py
+    # 都可能是指向仓库外的链接；危险档只放开根边界，仍逐段检查敏感文件。
+    # discover -s 也可接受模块名。后缀无效时加载器仍会尝试导入前缀，
+    # 因此不能用整个名称是否合法来决定是否检查包目录。
+    prefix = ""
+    for part in token.split("."):
+        if not part:
+            break
+        prefix = os.path.join(prefix, part)
+        for candidate in (prefix, prefix + ".py"):
+            code = _check_operand_path(candidate, kind, root, sandbox, cwd)
+            if code:
+                return code
+        if not os.path.isdir(os.path.join(cwd.abs_path, prefix)):
+            break
+    return None
+
+
+def _check_operand_path(token, kind, root, sandbox, cwd):
     # 路径由子进程从 cwd 解释，裸文件名也可能是链接。把真实 cwd 拼回仓库
     # 相对路径，避免错查根下的同名文件，同时保留绝对路径/盘符的词法拒绝。
     if re.match(r"^(?:[A-Za-z]:|[/\\])", token):

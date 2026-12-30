@@ -100,7 +100,11 @@ def run(argv, stdin, stdout, stderr, interactive):
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", newline="\n")
-    return run(sys.argv[1:], sys.stdin, sys.stdout, sys.stderr, sys.stdin.isatty())
+    # 在函数体内导入 coding.cli：避免导入 __main__ 时就加载 coding 包（保持 demo
+    # 路径不加载 002 运行时与第三方库），也避免 coding.demo_cli 反向引用本模块时
+    # 在模块导入期形成循环。
+    from .coding.cli import main_entry
+    return main_entry(sys.argv[1:], sys.stdin, sys.stdout, sys.stderr, sys.stdin.isatty())
 
 
 if __name__ == "__main__":

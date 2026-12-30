@@ -36,7 +36,7 @@ class Commands(unittest.TestCase):
         second = command("demo")
         self.assertEqual((first.stdout, 0, b""), (second.stdout, second.returncode, second.stderr))
         for data in (b"yes\n", b""):
-            result = command("review", data=data)
+            result = command("demo", "review", data=data)
             self.assertEqual(result.returncode, 3)
             self.assertIn(b"confirmation_unavailable", result.stdout)
             self.assertNotIn(b"includes_three", result.stdout)
@@ -241,23 +241,18 @@ class Packaging(unittest.TestCase):
         import inspect
 
         self.assertTrue(hasattr(cli, "main"), "cli has no main attribute")
-        for argv, expected in ((["review"], 3), (["demo", "--yes"], 1), (["demo"], 0)):
-            with (self.subTest(argv=argv),
-                  io.TextIOWrapper(io.BytesIO(b"yes\n"), encoding="ascii") as stdin,
-                  io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n") as stdout,
-                  io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n") as stderr):
+        golden = Path("tests/golden")
+        for argv, expected, name in (
+            (["demo"], 0, "demo"),
+            (["demo", "review"], 3, "review_pipe"),
+        ):
+            with self.subTest(argv=argv):
                 actual = self.call_main(argv)
-                code = cli.run(argv, stdin, stdout, stderr, False)
-                stdout.flush()
-                stderr.flush()
-                self.assertEqual(actual, (code, stdout.buffer.getvalue(), stderr.buffer.getvalue()))
-                self.assertEqual(code, expected)
-                if expected == 1:
-                    self.assertEqual(actual[1:], (b"", b"failed invalid_config\n"))
-                else:
-                    self.assertIn(b"confirmation_unavailable" if expected == 3 else b"completed verified",
-                                  actual[1])
-                    self.assertEqual(actual[2], b"")
+                self.assertEqual(actual[0], expected)
+                self.assertEqual(actual[1], (golden / f"{name}.stdout").read_bytes())
+                self.assertEqual(actual[2], (golden / f"{name}.stderr").read_bytes())
+        self.assertEqual(self.call_main(["demo", "--yes"]),
+                         (4, b"", b"usage invalid_option\n"))
 
         self.assertEqual(list(inspect.signature(cli.run).parameters),
                          ["argv", "stdin", "stdout", "stderr", "interactive"])
@@ -281,7 +276,7 @@ print(repr(sys.stdout.getvalue()), repr(sys.stderr.getvalue()), "IMPORTED", file
         memory = Memory(cli.SNIPPET)
         memory.mark = Mock(wraps=memory.mark)
         with patch.object(cli, "Memory", return_value=memory):
-            code, out, err = self.call_main(["review"])
+            code, out, err = self.call_main(["demo", "review"])
         self.assertEqual(code, 3)
         self.assertEqual(err, b"")
         self.assertIn(b"confirmation_unavailable", out)

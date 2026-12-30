@@ -17,7 +17,7 @@
 
 ### 已知冲突与迁移边界
 
-1. **旧 001 测试中编码了被 002 推翻的接口**：`tests/test_cli.py` 的 `Packaging.test_pyproject_declaration` 断言零依赖/仅旧入口，`Packaging.test_main_matches_run` 断言 `main(["review"])` 走旧语义，`Offline.test_documented_commands` 断言旧测试命令。它们与 REQ-17、REQ-16、REQ-01 直接冲突。按“spec 优先”与 spec 第 9 节“001 测试实现阶段同步”，T01、T06、T41 只迁移这三处被推翻的断言；其余 001 断言、`run/display/Confirm/parser` 直接调用测试与 `demo` golden 冻结不动。
+1. **旧 001 测试中编码了被 002 推翻的接口**：`tests/test_cli.py` 的 `Packaging.test_pyproject_declaration` 断言零依赖/仅旧入口，`Packaging.test_main_matches_run` 断言 `main(["review"])` 走旧语义，`Offline.test_documented_commands` 断言旧测试命令。它们与 REQ-17、REQ-16、REQ-01 直接冲突。按“spec 优先”与 spec 第 9 节“001 测试实现阶段同步”，T01、T06、T41 只迁移这三处被推翻的断言；其余 001 断言、`run/display/Confirm/parser` 直接调用测试与 `demo` golden 冻结不动。**补记（审核批准，随 T06 提交）**：另批准迁移两处旧断言——`Commands.test_demo_and_pipe` 的 `command("review")` 改为 `command("demo", "review")`、`Packaging.test_piped_yes_never_executes_mark` 的 `main(["review"])` 改为 `main(["demo", "review"])`；只改入口参数，断言的期望值与语义不变。
 2. **旧安装验收编码了零依赖/仅根目录模块的 wheel**：`integration/install_cli.py` 与 `integration/test_install_cli.py` 需在 T39 迁移到 002 的 `coding` 包布局与依赖下限；仍保留“默认测试不发现安装验收”。
 3. **AC-07 字面 argv 与 plan 3.7 元字符拒绝的张力**：T25/T26 按更具体的 AC-07 验证：`;`、`|`、`$()` 作为白名单允许参数模式中的**单个参数值**时必须原样进入 argv、不触发 Shell；独立管道/重定向/命令替换结构、NUL/控制字符与 Windows 批处理元字符仍拒绝。若审核要求严格按 plan 3.7 全拒，只调整 T25/T26 该组用例，不放宽其他白名单。
 

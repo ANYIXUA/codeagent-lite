@@ -50,6 +50,9 @@ with pip 22.3 or later. Add `--no-build-isolation` for the preinstalled tools ab
 The check installs offline into a temporary environment. The first successful run creates
 `dist/codeagent_lite-0.1.0-py3-none-any.whl`. Later successful runs replace that file atomically.
 If a check fails or is blocked, any existing wheel stays intact and no new wheel is saved.
+The check rejects unexpected filenames and compares the packaged description and license
+with `README.md` and `LICENSE`. Once the wheel is saved, a logging error cannot undo it.
+If stdout fails at that point, the script tries to report success on stderr.
 
 ## Understanding stops
 

@@ -77,13 +77,13 @@ python -B -S -m codeagent_lite demo
 python -B -S -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-安装验收单独运行 `python integration/install_cli.py`。构建允许获取 setuptools，安装使用本地 Wheel。前置条件不满足时记为阻塞，不把自测、未运行或非目标版本计入四组验收。
+安装验收单独运行 `python integration/install_cli.py`。构建可获取 setuptools 或使用本地构建包，安装使用本地 Wheel。按 001 TEST-11 逐组核对 CI 矩阵日志或实际手工验收记录。前置条件不足记为阻塞，缺少记录记为未验证。非目标版本自测不计入四组验收。
 
 ### 001 安装验收回归
 
-按 [001 TEST-06](specs/001-cli-encapsulation/tests.md#test-06-的-wheel-写入判据) 验证真实安装。首次通过时生成 Wheel，重复通过时原子覆盖同名文件，不追加构建标签。失败或阻塞时保留原件，原先不存在则不生成。
+按 [001 TEST-06](specs/001-cli-encapsulation/tests.md#test-06-的-wheel-写入判据) 验证真实安装。首次通过时生成 Wheel，重复通过时原子覆盖同名文件，不追加构建标签。失败或阻塞时保留原件，原先不存在则不生成。 构建后和写入前均核对标准文件名。对照 README.md 检查 METADATA 正文，并对照 LICENSE 检查 License 字段和归档内的许可证文件。
 
-从根目录单独运行 `python -B -S -m unittest -v integration.test_install_cli`。用不同的新旧字节验证同名覆盖，模拟替换失败并核对原件。故障同时发生时保留首个失败和清理诊断，禁止回显原始异常和回溯。用手工 ZIP 验证拒绝测试文件和依赖声明。这组用例不加入默认发现，也不代替真实构建和安装。
+从根目录单独运行 `python -B -S -m unittest -v integration.test_install_cli`。用不同的新旧字节验证同名覆盖，模拟替换失败并核对原件。替换成功后模拟日志故障并用子进程验证断管时仍返回 0。替换前的故障同时发生时保留首个失败和清理诊断，禁止回显原始异常和回溯。用手工 ZIP 验证拒绝测试文件和依赖声明。这组用例不加入默认发现，也不代替真实构建和安装。
 
 ## 实现者回传格式
 

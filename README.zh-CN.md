@@ -41,6 +41,7 @@ python -m pip install .
 如需单独构建并验收可分发的 Wheel，请用 pip 22.3 或更高版本运行 `python integration/install_cli.py`。已预装上述构建工具时可加 `--no-build-isolation`。
 脚本会在临时环境离线安装。首次验收通过后生成 `dist/codeagent_lite-0.1.0-py3-none-any.whl`，再次通过后原子覆盖同名文件。
 验收失败或阻塞时保留原文件，原先不存在则不生成。
+脚本拒绝文件名不符的产物，并对照 `README.md` 和 `LICENSE` 核验包内说明及许可证。原子替换完成后，日志故障不改变成功结果。此时若标准输出失效，脚本会尝试改用标准错误报告成功。
 
 ## 如何排查停止原因
 

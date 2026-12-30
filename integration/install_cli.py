@@ -29,12 +29,27 @@ def validate_wheel(data):
                     or any(part in ("", ".", "..") for part in name.split("/"))):
                 raise ValueError("unexpected wheel member")
         metadata = BytesParser().parsebytes(archive.read(info + "METADATA"), headersonly=True)
+        # Older setuptools releases put LICENSE directly under .dist-info.
+        licenses = [archive.read(info + path) for path in ("licenses/LICENSE", "LICENSE")
+                    if info + path in names]
     if (metadata.defects or len(metadata.get_all("Name", [])) != 1
             or re.sub(r"[-_.]+", "-", metadata["Name"].lower()) != "codeagent-lite"
             or metadata.get_all("Version") != ["0.1.0"]):
         raise ValueError("unexpected distribution metadata")
     if "Requires-Dist" in metadata or "Requires-External" in metadata:
         raise ValueError("unexpected runtime dependency")
+    return metadata, licenses
+
+
+def validate_documents(metadata, licenses, readme, license_bytes):
+    body = (metadata.get_payload(decode=True) or b"").decode("utf-8").replace("\r\n", "\n")
+    if not readme.strip() or body.rstrip("\n") != readme.rstrip("\n"):
+        raise ValueError("missing or different README")
+    # METADATA folds the license header, but the archived file must match byte for byte.
+    fields = metadata.get_all("License", [])
+    if (licenses != [license_bytes] or not license_bytes.strip() or len(fields) != 1
+            or str(fields[0]).split() != license_bytes.decode("utf-8").split()):
+        raise ValueError("missing or different license")
 
 
 def at_least(name, major=0, minor=0):
@@ -66,6 +81,7 @@ def missing_requirement(no_isolation):
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 PYTHON = sys.executable
+WHEEL_NAME = "codeagent_lite-0.1.0-py3-none-any.whl"
 
 
 class Failure(Exception):
@@ -117,7 +133,8 @@ def build(tmp, env, no_isolation):
     package = src / "codeagent_lite"
     package.mkdir(parents=True)
     out.mkdir()
-    shutil.copyfile(ROOT / "pyproject.toml", src / "pyproject.toml")
+    for name in ("pyproject.toml", "README.md", "LICENSE"):
+        shutil.copyfile(ROOT / name, src / name)
     for path in (ROOT / package.name).glob("*.py"):
         shutil.copyfile(path, package / path.name)
     cmd = [PYTHON, "-m", "pip", "wheel", "--no-deps", "--no-input", "--disable-pip-version-check"]
@@ -130,8 +147,11 @@ def build(tmp, env, no_isolation):
     wheels = list(out.glob("*.whl"))
     require(len(wheels) == 1, "AC-06 build: expected one wheel")
     wheel = wheels[0]
+    require(wheel.name == WHEEL_NAME, "AC-06 build: unexpected wheel filename")
     try:
-        validate_wheel(wheel.read_bytes())
+        metadata, licenses = validate_wheel(wheel.read_bytes())
+        validate_documents(metadata, licenses, (ROOT / "README.md").read_text(encoding="utf-8"),
+                           (ROOT / "LICENSE").read_bytes())
     except (ValueError, BadZipFile):
         raise Failure("AC-06 wheel: invalid contents or metadata") from None
     return wheel
@@ -247,7 +267,9 @@ def exercise(no_isolation):
 
 
 def publish(name, data, before):
+    require(name == WHEEL_NAME, "AC-06 output: unexpected wheel filename")
     target = DIST / name
+    message = f"PASS AC-06 wheel, metadata, cleanup and dist/{name} SHA-256={sha256(data).hexdigest()}"
     DIST.mkdir(exist_ok=True)
     # Stage on the same filesystem. The previous wheel stays intact until replacement.
     stream = tempfile.NamedTemporaryFile(dir=DIST, suffix=".tmp", delete=False)
@@ -264,7 +286,7 @@ def publish(name, data, before):
         except Exception:
             raise Failure(*diagnostics(error), "AC-06 cleanup: staging file removal failed") from None
         raise
-    print(f"PASS AC-06 wheel, metadata, cleanup and dist/{target.name} SHA-256={sha256(data).hexdigest()}")
+    return message
 
 
 def check(no_isolation):
@@ -276,7 +298,7 @@ def check(no_isolation):
     try:
         name, data = exercise(no_isolation)
         require(dist_files() == before, "AC-06 output: dist changed before cleanup")
-        publish(name, data, before)
+        return publish(name, data, before)
     except Exception as error:
         try:
             changed = dist_files() != before
@@ -285,6 +307,22 @@ def check(no_isolation):
         if changed:
             raise Failure(*diagnostics(error), "AC-06 output: dist changed on failure") from None
         raise
+
+
+def report_success(line):
+    """After os.replace the tested wheel is final, even if a log sink fails."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        try:
+            print(line, file=stream, flush=True)
+            return
+        except Exception:
+            # CPython retries flushing system streams at shutdown (exit 120 on error).
+            if stream is sys.__stdout__:
+                sys.stdout = None
+            elif stream is sys.__stderr__:
+                sys.stderr = None
 
 
 def main():
@@ -300,12 +338,13 @@ def main():
             print(f"BLOCKED {missing} required")
             print("RESULT BLOCKED")
             return 2
-        check(no_isolation)
+        receipt = check(no_isolation)
     except Exception as error:
         for diagnostic in diagnostics(error):
             print("FAIL", diagnostic)
     else:
-        print("RESULT PASS")
+        report_success(receipt)
+        report_success("RESULT PASS")
         return 0
     print("RESULT FAIL")
     return 1

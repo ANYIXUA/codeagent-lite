@@ -1,10 +1,12 @@
 # Spec · CLI 封装：可安装、可分发、可跨目录调用（CodeAgent Lite v0.1）
 
-基线：cli-01-r5
+基线：cli-01-r6
+
+r6 保留 AC-01 至 AC-11。P-01 同步项目说明、README 与许可证声明。P-03、AC-06 明确标准文件名、元数据核验和原子替换后的日志处理。四组目标环境可用手工记录或 CI 矩阵验收。下文历史来源和初始仓库状态按当时记录保留。
 
 r5 修订内容（2026-12-30，实现完成后的同步，不改变 AC-01 至 AC-11 的判据）：P-03 和 AC-06 写明正式 Wheel 的写入规则，即首次通过时生成，重复通过时原子覆盖同名文件，失败或阻塞时保留原件；P-06 补入 `docs/architecture.md` 和 `integration/test_install_cli.py` 两项实现阶段新增的同步对象，docs/plan.md 一行改为列出本目录四份文档。r5 之后四份文档再次同版，AC 编号、TEST 编号和 T 编号不变。
 
-状态：无未决事项。构建后端、入口整理深度、命令名与版本、并入主规格的方式已由用户确认；CI 显式执行安装验收、Wheel 产物目录在仓库内并由 .gitignore 排除、本 spec 文件留在当前目录，也由用户确认，见“待确认与建议”。原始请求位置：本会话用户消息（2026-12-29 五条）。仓库基线：分支 master，尚无提交，全部文件未跟踪。r4 阶段只修改本文件，不创建 pyproject.toml，不修改代码、测试和既有文档，也不运行测试、构建或安装。
+状态：无未决事项。构建后端、入口整理深度、命令名与版本、并入主规格的方式已由用户确认；CI 显式执行安装验收、Wheel 产物目录在仓库内并由 .gitignore 排除、本 spec 文件留在当前目录，也由用户确认，见“待确认与建议”。原始请求见下方来源表。首次实施前的仓库基线：分支 master，尚无提交，全部文件未跟踪。r4 阶段只修改本文件，不创建 pyproject.toml，不修改代码、测试和既有文档，也不运行测试、构建或安装。
 
 r4 修订内容（依据用户第四条消息）：AC-05 改为增量模块检查并精确匹配项目包根名；AC-02 明确两个入口各自的工作目录和解释器；AC-05 的元数据检查按对象拆分为默认测试和独立安装验收；AC-08 补充管道输入下处理器未被调用的观测，新增 AC-10、AC-11；纠正对 AGENTS.md 规则 9、10 的两处引用；P-06 同步范围按本轮决策更新。
 
@@ -45,7 +47,7 @@ SRC-01 是用户明确提出的新需求，下表的既有表述与它或与本�
 
 ## 现状、目标与非目标
 
-**已核实的现状**
+**首次实施前核实的现状（r4）**
 
 - CLI 全部位于 `codeagent_lite/__main__.py`。进程入口写在文件末尾的 `__main__` 守卫中：设置标准输出的 UTF-8 与换行，再以 `sys.stdin.isatty()` 调用 `run()`。模块中没有可被外部调用的 `main()` 函数。
 - 当前只能从项目根目录以 `python -B -S -m codeagent_lite` 运行。仓库中没有 pyproject.toml、setup.py 或任何打包文件，也没有 .gitignore。
@@ -74,7 +76,7 @@ SRC-01 是用户明确提出的新需求，下表的既有表述与它或与本�
 
 ### P-01 打包方案
 
-**已确定使用 setuptools。** 以下为设计示意，r4 阶段不创建该文件。
+**使用 setuptools 构建。** 根目录 `pyproject.toml` 声明如下。
 
 ```toml
 [build-system]
@@ -84,6 +86,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "codeagent-lite"
 version = "0.1.0"
+description = "A standard-library-only, verifiable agent loop demo with an installable CLI"
+readme = "README.md"
+license = {file = "LICENSE"}
 requires-python = ">=3.11"
 dependencies = []
 
@@ -128,12 +133,12 @@ codeagent-lite ────────────┘
 └── 清理临时资源
 ```
 
-- **白名单复制**：只复制 `pyproject.toml` 和 `codeagent_lite/` 到临时构建目录。原仓库不产生 `build/`、`*.egg-info` 等构建残留。
+- 仅复制 `pyproject.toml`、`README.md`、`LICENSE` 和 `codeagent_lite/*.py` 到临时构建目录。原仓库不产生 `build/`、`*.egg-info` 等构建残留。
 - **构建 Wheel**：在临时构建目录中执行构建。构建时需要联网下载 setuptools，或者预先安装 setuptools。
-- **校验包内容**：核对包内只有 `codeagent_lite/` 下的 `.py` 文件和元数据目录，实际 Wheel 的 METADATA 中没有依赖声明。
+- 构建结果必须只有 `codeagent_lite-0.1.0-py3-none-any.whl`，错名在打开归档前拒绝。包内仅允许项目 Python 文件和发行元数据。核对 METADATA 的包名、版本、依赖、README 正文、License 字段及随包许可证，详见 TEST-06。
 - **创建临时虚拟环境、离线安装与验收**：执行 AC-01、AC-02、AC-04、AC-06、AC-10。
 - **清理临时资源**：验收结束后删除临时构建目录和临时虚拟环境。
-- **构建产物**：验收、临时资源清理和仓库核对全部通过后，首次生成 `dist/codeagent_lite-0.1.0-py3-none-any.whl`，重复验收通过后原子覆盖同名文件，不追加构建标签。失败或阻塞时保留原文件，原先不存在则不生成。`dist/` 由 `.gitignore` 排除，见 A-02。
+- **构建产物**：验收、临时资源清理和仓库核对全部通过后，再次核对文件名。首次通过时生成 `dist/codeagent_lite-0.1.0-py3-none-any.whl`，重复验收通过后原子覆盖同名文件，不追加构建标签。失败或阻塞时保留原文件，原先不存在则不生成。`os.replace` 成功即完成写入。此后成功日志输出故障不改变验收结果，标准输出不可写时尝试标准错误。`dist/` 由 `.gitignore` 排除，见 A-02。
 
 ### P-04 默认测试
 
@@ -190,12 +195,12 @@ codeagent-lite ────────────┘
 | REQ-03 | SRC-01, SRC-06 | AC-03 | 在包含新增打包文件的项目根目录，断网、无密钥，运行 `python -B -S -m codeagent_lite demo` 和默认测试命令 | 演示退出码 0，stderr 为空，两次运行 stdout 相同。测试发现数大于零，无失败、错误或跳过。已有用例的断言和预期未被修改。默认测试过程中没有构建、安装或联网 | SRC-01 保留源码运行方式；SRC-06；SRC-16 |
 | REQ-04 | SRC-01 | AC-04 | 在 AC-02 的仓外空目录中，用该虚拟环境的解释器打印 `codeagent_lite.__file__`。运行命令前后分别列出该目录的文件清单 | 模块路径位于虚拟环境的 site-packages 内，不在项目目录内。运行前后该目录的文件清单相同 | SRC-01 可跨目录调用，即不依赖当前目录中的源码 |
 | REQ-05 | SRC-01, SRC-16, SRC-17 | AC-05 | 用 `tomllib` 读取仓库中的 pyproject.toml，检查 `[project]` 的 `dependencies`、`requires-python`、`[project.scripts]` 和 `[tool.setuptools]` 的 `packages` | `dependencies` 为空或未声明。`requires-python` 为 `>=3.11`。入口为 `codeagent-lite = "codeagent_lite.__main__:main"`。`packages` 恰为 `["codeagent_lite"]`，没有启用自动发现。此项只检查声明，不构建 Wheel | SRC-01 零第三方运行时依赖；SRC-16；SRC-17 拆分检查对象 |
-| REQ-06 | SRC-01, SRC-15, SRC-16 | AC-06 | 记录原仓库的文件清单。按 P-03 执行完整流程，列出安装包内的文件名，读取实际 Wheel 的 METADATA。比较运行前后的仓库清单，另核对 `dist/` 的文件名和 SHA-256，并检查临时目录 | 验收通过的 Wheel 内只有 `codeagent_lite/` 下的 `.py` 文件和元数据目录，没有 `tests/`、`integration/`、`docs/`。包名和版本与 P-01 一致。METADATA 中没有 `Requires-Dist`，也没有 `Requires-External`。首次通过时生成 Wheel，重复通过时原子覆盖同名文件，SHA-256 与本轮输出一致。失败或阻塞时不生成新 Wheel，已有文件内容不变。其他仓库文件保持不变，不产生构建残留。临时构建目录和临时虚拟环境已被删除。`dist/` 在 .gitignore 中 | SRC-01 可分发；SRC-15；SRC-16 显式指定打包范围；SRC-17 实际 METADATA 归安装验收 |
+| REQ-06 | SRC-01, SRC-15, SRC-16 | AC-06 | 记录原仓库的文件清单。按 P-03 执行完整流程，列出安装包内的文件名，读取实际 Wheel 的 METADATA。比较运行前后的仓库清单，另核对 `dist/` 的文件名和 SHA-256，并检查临时目录 | 验收通过的 Wheel 内只有 `codeagent_lite/` 下的 `.py` 文件和元数据目录，没有 `tests/`、`integration/`、`docs/`。包名和版本与 P-01 一致。METADATA 中没有 `Requires-Dist`，也没有 `Requires-External`。产物文件名必须与 P-03 完全一致。README 正文、License 字段和许可证文件必须与仓库一致，按 TEST-06 核对。首次通过时生成 Wheel，重复通过时原子覆盖同名文件，SHA-256 与本轮输出一致。失败或阻塞时不生成新 Wheel，已有文件内容不变。原子替换成功后，日志故障不得把成功改报为失败。其他仓库文件保持不变，不产生构建残留。临时构建目录和临时虚拟环境已被删除。`dist/` 在 .gitignore 中 | SRC-01 可分发；SRC-15；SRC-16 显式指定打包范围；SRC-17 实际 METADATA 归安装验收 |
 | REQ-07 | SRC-10, SRC-01 | AC-07 | 以 `TextIOWrapper(BytesIO())` 作为标准输出和标准错误，显式替换 `sys.argv` 和 `sys.stdin`，在进程内调用 `main()`，分别制造成功和配置失败。另读取 `run` 的签名 | `main()` 返回与 `run()` 相同的退出码，标准输出与标准错误各自的内容与直接调用 `run()` 时相同。`run` 的参数名与顺序仍为 `argv, stdin, stdout, stderr, interactive`。`codeagent_lite.__main__` 仍可作为模块导入，导入时无输出、无 `sys.exit` | SRC-10 `run()` 为唯一装配函数且签名不变；入口脚本需要一个返回整数的可调用对象，是 SRC-01 的必要推论 |
 | REQ-08 | SRC-07, SRC-09, SRC-17 | AC-08 | 进程内读取解析器的全部选项名。另以计数包装替换 `mark_reviewed` 的真实处理器 `Memory.mark`，用非终端的内存流作为标准输入运行 `review` 并提供 `yes` | 选项集合与架构文档接口表完全一致，没有新增任何选项。返回退出码 3，输出含 `confirmation_unavailable`，不含 `includes_three`。真实处理器的调用次数为 0。结果事件中 tool 为 `mark_reviewed` 且 stage 为 `executing` 的事件数为 0 | SRC-07；SRC-09；SRC-17 管道输入下处理器不得被调用 |
 | REQ-09 | SRC-14, SRC-16 | AC-09 | 实现完成后逐项核对 P-06 列出的全部文件 | 各文件与实际行为一致，不再出现“不添加安装步骤”“无需安装本包”这类与实现矛盾的表述。README 中源码运行方式仍可照做并在断网环境通过，安装小节写明前提。CI 中的安装验证 Job 只执行安装验收脚本，不执行真实模型和博查集成测试。这是人工检查 | SRC-14；SRC-16；SRC-17 |
 | REQ-10 | SRC-01, SRC-05, SRC-17 | AC-10 | 在临时虚拟环境中，以仓库之外的目录为工作目录，以进程内方式运行：导入 `codeagent_lite` 之前记录 `sys.modules` 的键集合 S0；运行一次 `demo`；记录集合 S1；取新增模块 = S1 − S0；对每个新增模块取顶层包名 | 新增模块的顶层名都属于 `sys.stdlib_module_names`，或**恰好等于** `codeagent_lite`。仅以 `codeagent_lite` 为前缀的其他名称不算通过。检查结束后删除 S0、S1 | SRC-01 零第三方运行时依赖；SRC-05；SRC-17 全量检查会把 `__main__` 误判，必须用增量 |
-| REQ-11 | SRC-01, SRC-05, SRC-17 | AC-11 | 四组环境各自在干净环境中执行安装验收：Windows + CPython 3.11、Windows + CPython 3.12、Linux + CPython 3.11、Linux + CPython 3.12。每组记录平台和解释器版本，并运行 AC-01、AC-02、AC-04、AC-06、AC-10 | 四组中每一组的全部验收条件都通过。任何一组未运行时，该组记为未验证，CLI 封装不得报告完成。CI 的安装验证 Job 可以用平台与版本矩阵承担此项 | SRC-05 目标平台和解释器；SRC-01；SRC-17 跨平台验收 |
+| REQ-11 | SRC-01, SRC-05, SRC-17 | AC-11 | 四组环境各自在干净环境中执行安装验收：Windows + CPython 3.11、Windows + CPython 3.12、Linux + CPython 3.11、Linux + CPython 3.12。每组记录平台和解释器版本，并运行 AC-01、AC-02、AC-04、AC-06、AC-10 | 四组中每一组的全部验收条件都通过。任何一组未运行时，该组记为未验证，CLI 封装不得报告完成。接受四组目标环境的手工验收记录或 CI 安装矩阵日志，逐组按 TEST-11 判定 | SRC-05 目标平台和解释器；SRC-01；SRC-17 跨平台验收 |
 
 验收途径分三类：
 

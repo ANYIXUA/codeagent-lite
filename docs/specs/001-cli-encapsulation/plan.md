@@ -1,14 +1,14 @@
 # Plan · CLI 封装：可安装、可分发、可跨目录调用（CodeAgent Lite v0.1）
 
-基线：cli-01-r5
+基线：cli-01-r6
 
 以同目录 spec.md 为要求依据，四份文档记录同一版本。本目录的 P、T、TEST、MAN 编号只在本目录内有效，与 `docs/plan.md`、`docs/tasks.md`、`docs/tests.md` 中的同号编号无关；AC 编号一律指本目录 spec.md 的 AC-01 至 AC-11。P-01 至 P-06 沿用 spec.md“设计方案”各节的编号和含义。
 
-本文件是设计，**未执行任何构建、安装或测试**。实现授权由用户另行给出。
+本文件记录设计。首次实施前的仓库状态保留作对照。每次验收须单独记录实际版本、命令和结果。
 
 ## 影响面和方案
 
-### 真实入口、调用链与现有测试（已核对仓库）
+### 首次实施前的入口、调用链与测试（r4）
 
 - 进程入口只有一个：`codeagent_lite/__main__.py` 末尾的 `__main__` 守卫（第 100 至 102 行）。它对 `sys.stdout`、`sys.stderr` 调用 `reconfigure(encoding="utf-8", newline="\n")`，再以 `sys.argv[1:]`、标准流和 `sys.stdin.isatty()` 调用 `run()`。模块中没有 `main()`。
 - 调用链：守卫 → `run()` → `parser().parse_args()` → 组装 `SimulatedModel` 或 `LiveModel`、`OfflineSearch` 或 `Bocha`、`ToolPolicyGateway(definitions(Memory(...), search))`、`Confirm`、`AgentRuntime` → `display()` 打印账本视图并返回退出码。
@@ -57,19 +57,19 @@ if __name__ == "__main__":
 
 仓库根目录取 `Path(__file__).resolve().parents[1]`，不依赖当前工作目录，便于在临时副本上做反向对照。
 
-0. 前置检查。用 `importlib.metadata.version` 读取运行脚本的解释器中 pip 的版本，低于 22.3 时输出 `BLOCKED pip>=22.3 required` 并以非零退出，不创建任何临时资源。使用 `--no-build-isolation` 时，还要求该解释器已安装 setuptools；setuptools 低于 70.1 时还要求已安装 `wheel`，否则同样输出 `BLOCKED`。环境不满足时明确报告，**不自动降级为自带 pip 的虚拟环境**，以免改变 AC-01 的判据。
+0. 前置检查。用 `importlib.metadata.version` 读取运行脚本的解释器中 pip 的版本，低于 22.3 时输出 `BLOCKED pip>=22.3 required` 并以非零退出，不创建任何临时资源。使用 `--no-build-isolation` 时，还要求该解释器已安装 setuptools 68 或以上版本；setuptools 低于 70.1 时还要求已安装 `wheel`，否则同样输出 `BLOCKED`。环境不满足时明确报告，**不自动降级为自带 pip 的虚拟环境**，以免改变 AC-01 的判据。
 1. 记录平台、`sys.version`、解释器路径，以及原仓库文件清单 L0。L0 包含根目录的全部文件，以及 `codeagent_lite/`、`tests/`、`integration/`、`docs/`、`.github/` 下的全部文件。只记录相对路径和摘要，不输出内容。`dist/` 不计入 L0、L1，单独记录其文件清单。
 2. 用 `tempfile.mkdtemp(prefix="codeagent-lite-install-")` 建立临时根，下设 `src/`、`out/`、`venv/`、`outside/`。
-3. 白名单复制 `pyproject.toml` 和 `codeagent_lite/*.py` 到 `src/`，不复制 `__pycache__`。
-4. 构建：`[sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-input", "--disable-pip-version-check", "-w", out, src]`。默认使用构建隔离，需要联网获取 setuptools。提供唯一可选参数 `--no-build-isolation`，要求当前解释器已安装 setuptools（建议 70.1 以上，自带 `bdist_wheel`）。
-5. 校验 Wheel，对应 AC-06，见 tests.md TEST-06。
+3. 白名单复制 `pyproject.toml`、`README.md`、`LICENSE` 和 `codeagent_lite/*.py` 到 `src/`。保留文件字节，排除缓存。
+4. 构建：`[sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-input", "--disable-pip-version-check", "-w", out, src]`。默认使用构建隔离，可联网获取 setuptools 或指定本地构建包。提供唯一可选参数 `--no-build-isolation`，要求当前解释器已安装 setuptools（建议 70.1 以上，自带 `bdist_wheel`）。
+5. 构建目录中只允许一个 Wheel。打开前严格核对完整文件名，拒绝构建标签及其他平台名。按 TEST-06 校验包结构、依赖、README 正文、License 字段和许可证文件，再创建验收环境。
 6. 创建虚拟环境：`[sys.executable, "-m", "venv", "--without-pip", venv]`。随后确认其 site-packages 中没有任何 `*.dist-info`，以此落实“不含第三方包”。
 7. 安装：`[sys.executable, "-m", "pip", "--python", <venv 解释器>, "install", "--no-index", "--no-deps", <Wheel>]`。pip 来自运行脚本的解释器，不进入虚拟环境。
 8. 验收 AC-01、AC-02、AC-04、AC-10，步骤见 tests.md。启动被测命令时统一清除环境变量 `PYTHONPATH`、`PYTHONHOME` 和全部 `CODEAGENT_LITE_*`。
 9. 验收全部通过后，把已校验的 Wheel 读入内存暂存，不在此时写入仓库。
 10. `finally` 中删除临时根，核对它已不存在；再次记录原仓库文件清单 L1，与 L0 比较。
-11. 第 10 步通过且 `dist/` 清单未变后，在 `dist/` 内暂存 Wheel，读回核对字节和目录清单。用 `os.replace` 将暂存文件写入 `dist/codeagent_lite-0.1.0-py3-none-any.whl`。首次生成该文件，重复验收通过后原子覆盖同名文件，不追加构建标签。成功后输出文件名和 SHA-256。失败或阻塞时保留原文件，原先不存在则不生成。若暂存文件清理失败，同时报告原始错误与清理错误。
-12. 每项检查输出一行 `PASS <AC 编号> <名称>` 或 `FAIL <AC 编号> <名称>: <原因>`；环境不满足输出 `BLOCKED <原因>`。最后一行 `RESULT PASS`、`RESULT FAIL` 或 `RESULT BLOCKED`。退出码 0 仅表示全部通过。pip 的输出不回显；失败时只输出脱敏后的末尾若干行，URL 中的用户名和口令须被掩盖。
+11. 第 10 步通过且 `dist/` 清单未变后，再次检查文件名并预先计算 SHA-256。在 `dist/` 内暂存 Wheel，读回核对字节和目录清单。用 `os.replace` 将暂存文件写入 `dist/codeagent_lite-0.1.0-py3-none-any.whl`。首次生成该文件，重复验收通过后原子覆盖同名文件，不追加构建标签。`os.replace` 成功即完成写入。失败或阻塞时保留原文件，原先不存在则不生成。若暂存文件清理失败，同时报告原始错误与清理错误。
+12. 每项检查输出一行 `PASS <AC 编号> <名称>` 或 `FAIL <AC 编号> <名称>: <原因>`；环境不满足输出 `BLOCKED <原因>`。最后一行 `RESULT PASS`、`RESULT FAIL` 或 `RESULT BLOCKED`。退出码 0 仅表示全部通过。pip 的输出不回显；失败时只输出脱敏后的末尾若干行，URL 中的用户名和口令须被掩盖。 写入完成后输出文件名、SHA-256 和最终状态。若写成功日志时标准输出失效，尝试写到标准错误，避免解释器退出时再次刷新损坏的系统流。两路都失效时不能保证日志送达，仍保持成功退出码。日志缺失的运行按证据要求另行复核。
 
 ### P-04 细节：新增的默认用例
 
@@ -122,14 +122,16 @@ if __name__ == "__main__":
 
 - 独立观测位置：`Memory.mark` 的调用次数（处理器边界）；账本视图中的 `executing` 行（分派边界）；虚拟环境中 `sys.modules` 的增量（导入边界）；Wheel 的文件名列表和 METADATA 文本（分发物）；仓库与仓外目录的文件清单（副作用）；子进程的退出码、stdout、stderr 字节（外部行为）。
 - 真实与模拟边界：默认测试全部使用内存流和真实的 `python` 子进程，不触网。安装验收使用真实的 pip、venv 和 Wheel，只有获取 setuptools 需要联网。AC-08 的处理器计数由 `unittest.mock.Mock(wraps=...)` 产生，统计的是对真实处理器的调用次数，不是模拟返回值。
-- 可安全运行的本地命令：见 tests.md“建议命令”。默认测试可在断网、无密钥环境运行；`integration/install_cli.py` 会联网下载 setuptools，并在系统临时目录创建和删除文件。
+- 可安全运行的本地命令：见 tests.md“建议命令”。默认测试可在断网、无密钥环境运行；`integration/install_cli.py` 可联网获取 setuptools 或使用本地构建工具，并在系统临时目录创建和删除文件。
 - 结果核对按 TEST-06 执行。仅当各项验收通过、临时根已删除且 L1 与 L0 一致时才能写入正式 Wheel。成功后独立核对文件名和本轮 SHA-256。`FAIL` 或 `BLOCKED` 时，目标文件的存在状态和原有内容均须保持不变。
-- 回退：除 `codeagent_lite/__main__.py` 末尾三行外，全部是新增文件或文档修改。回退时恢复守卫原文，移除本次新增的 `pyproject.toml`、`.gitignore` 和 `integration/install_cli.py`，保留 `dist/` 中已有文件，还原 P-06 涉及的文档。没有数据迁移。
+- 回退时以本轮变更前的文件为准。仅回退本轮修复时，恢复安装脚本、独立回归套件及配套文档，保留已有项目元数据、许可证和 `dist/`。如需撤回整个 001，还须恢复原入口守卫、`tests/test_cli.py` 的原用例、CI 工作流、规则和文档，逐项核对新增的打包文件和两个安装验收文件。保留后续独立修改及本地忽略规则，不批量删除。
 - 依赖未决项的方案：无。spec.md 当前没有未决事项，也没有条件性选择。
 
 ## 评审记录
 
 来源：本会话用户第七条消息。基线当时保持 cli-01-r4，spec.md 不改，以下决定记录在本文件。
+
+r6 补入标准文件名两次检查、README 和许可证校验、原子替换后的日志处理。历史决定如下。
 
 r5（2026-12-30）：实现完成后同步本目录四份文档，内容见 spec.md 开头的“r5 修订内容”。P-06 的同步对象由十五个文件增至十六个，新增 `integration/test_install_cli.py`。
 

@@ -2,7 +2,7 @@
 
 基线：lite-0.1-r5
 
-**已建立独立仓库并实现核心流程和可选适配器。** 尚未提交或发布。设计决策的编号见[规格](spec.md#需求基线)。
+**已建立独立仓库并实现核心流程和可选适配器。** 安装验收和版本发布分别记录。设计决策的编号见[规格](spec.md#需求基线)。
 
 ## 独立目录迁移方案
 
@@ -27,11 +27,11 @@
 | 初始迁移白名单 | `docs/` 下的 spec.md、plan.md、tasks.md、tests.md、architecture.md、release-checklist.md；根目录的 AGENTS.md、CLAUDE.md | 建立独立仓库时的首次复制 |
 | 最终发布文件清单 | 初始迁移白名单中的全部文件，以及实现后加入的 `codeagent_lite/`、`tests/`、`integration/live_model.py`、`integration/live_bocha.py`、`integration/install_cli.py`、`integration/test_install_cli.py`、`pyproject.toml`、`.gitignore`、`docs/specs/001-cli-encapsulation/spec.md`、`docs/specs/001-cli-encapsulation/plan.md`、`docs/specs/001-cli-encapsulation/tests.md`、`docs/specs/001-cli-encapsulation/tasks.md`、`README.md`、`README.zh-CN.md`、`LICENSE`、`.github/workflows/ci.yml` | 发布前核对候选提交的完整文件树 |
 
-两份清单都排除内部材料、本机配置和 `dist/`。001 的四份设计文档随源码管理，公开前逐份审查。Wheel 只含 `codeagent_lite/` 的 Python 文件和发行元数据。
+两份清单都排除内部材料、本机配置和 `dist/`。001 的四份设计文档随源码管理，公开前逐份审查。Wheel 只含 `codeagent_lite/` 的 Python 文件和发行元数据。构建白名单包括打包声明、项目 Python 文件、`README.md` 和 `LICENSE`。README 正文写入 METADATA，许可证文件随发行元数据分发。
 
 ## 计划目录
 
-下列为计划公开的目录结构。`LICENSE` 待权属确认后补齐。
+下列为计划公开的目录结构。仓库已包含 `LICENSE`，发布前仍须核对权属。
 
 ```text
 codeagent-lite/

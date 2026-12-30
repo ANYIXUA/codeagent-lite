@@ -156,6 +156,8 @@ def parse(argv):
         allowed_values = {"--sandbox", "--model", "--model-timeout"}
         allowed_flags = set()
         if command == "exec":
+            # --json 与 --full-auto 只属于非交互 exec；一次性命令、resume、
+            # demo 使用这些标志时在解析阶段按非法选项返回 4，不产生副作用。
             allowed_flags = {"--json", "--full-auto"}
         elif command == "demo":
             allowed_values = {"--model", "--model-timeout", "--search",
@@ -354,7 +356,8 @@ def _dispatch(cmd, stdin, stdout, stderr, isatty):
         from .approval import ApprovalPort
         from .output import render_human, render_json
         if cmd.kind == "exec":
-            # exec 永不提示确认；审批不可用直接 blocked/approval_unavailable（3）。
+            # exec 永不提示确认；--full-auto 仅作用于本次运行（不写入会话、
+            # 不跨恢复保留），审批不可用直接 blocked/approval_unavailable（3）。
             approver = None
             approval_unavailable_blocks = True
         elif isatty:

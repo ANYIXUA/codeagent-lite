@@ -208,6 +208,9 @@ class CodingGateway:
                 self.ledger.observe_dispatch(dispatch_id)
 
         # 1) 权限阶段：工具级矩阵判定 + 形态可读参数的路径/敏感/命令预检。
+        # --full-auto 只在本运行把 ask 提升为 allow，不改变 sandbox 档位；
+        # 提升后仍继续做下面的路径/敏感/命令白名单预检，read-only 仍为 deny，
+        # 因此这次显式预授权不会越过只读档、敏感文件、写边界或白名单。
         perm = policy.permission(tool, self.sandbox, self.full_auto)
         if perm == "deny":
             self._decision(dispatch_id, tool, "permission", "deny", "sandbox_denied")

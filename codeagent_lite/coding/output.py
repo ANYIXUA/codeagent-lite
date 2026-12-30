@@ -49,7 +49,8 @@ def render_json(result):
 def render_human(result):
     lines = []
     if result.full_auto:
-        # `--full-auto` 必须显著标记，避免用户误以为写文件/执行命令仍需逐次确认。
+        # `--full-auto` 必须显著标记，避免用户误以为写文件/执行命令仍需逐次确认；
+        # 该标记只来自本次运行结果，不是可继承的持久设置。
         lines.append("full_auto=true")
     if result.final_message:
         lines.append(result.final_message)

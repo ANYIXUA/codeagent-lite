@@ -340,7 +340,16 @@ def _dispatch(cmd, stdin, stdout, stderr, isatty):
             print("failed invalid_config", file=stderr)
         return 1
 
-    # 后续任务逐步接入仓库探测与 exec 运行时；未接入前返回稳定用法错误，
+    # 仓库根必须在配置校验之后、会话创建和模型/工具调用之前确定；不在 Git
+    # 工作区时直接返回 4 not_git_repo，不留下会话文件。
+    from .workspace import RepoRoot, WorkspaceError
+    try:
+        root = RepoRoot.discover(os.getcwd())
+    except WorkspaceError as exc:
+        print(f"usage {exc.code}", file=stderr)
+        return 4
+
+    # 后续任务逐步接入会话与 exec 运行时；未接入前返回稳定用法错误，
     # 不产生任何副作用。
     print(f"usage {INVALID_USAGE}", file=stderr)
     return 4

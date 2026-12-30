@@ -210,10 +210,15 @@ class Packaging(unittest.TestCase):
         with path.open("rb") as stream:
             config = tomllib.load(stream)
         project = config["project"]
-        self.assertEqual(project.get("dependencies", []), [])
+        self.assertEqual(sorted(project.get("dependencies", [])),
+                         ["httpx>=0.27", "prompt_toolkit>=3.0.43", "rich>=13.7"])
         self.assertEqual(project["requires-python"], ">=3.11")
-        self.assertEqual(project["scripts"], {"codeagent-lite": "codeagent_lite.__main__:main"})
-        self.assertEqual(config["tool"]["setuptools"]["packages"], ["codeagent_lite"])
+        self.assertEqual(project["scripts"], {
+            "codeagent": "codeagent_lite.__main__:main",
+            "codeagent-lite": "codeagent_lite.__main__:main",
+        })
+        self.assertIn("codeagent_lite.coding",
+                      config["tool"]["setuptools"]["packages"])
 
     def call_main(self, argv):
         with (io.TextIOWrapper(io.BytesIO(b"yes\n"), encoding="ascii") as stdin,

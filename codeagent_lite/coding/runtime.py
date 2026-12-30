@@ -20,6 +20,11 @@ dispatch_id、单独走完整六阶段、单独审批与扣费；串行保证账
 为什么审计事件在这里只发不直接写文件：`coding/audit.py` 是唯一写审计文件的
 模块；运行时只通过注入的 audit 端口提交事件。审计写入失败时记录
 `audit_unavailable` 警告并继续（写/命令的 fail-closed 由网关执行）。
+
+为什么只读任务不触发审批：权限矩阵把 `list_files`、`read_file`、`search_text`、
+`git_diff` 在所有沙箱下都判为 `allow`，网关只在权限结果为 `ask` 时才进入审批；
+因此只读任务在无终端的 `exec` 下也能直接执行，不读取确认输入，也不会触发
+`approval_unavailable`。
 """
 
 import copy
@@ -83,6 +88,7 @@ class TaskResult:
     ledger: list
     warnings: tuple = ()
     verifier: object = None
+    root: str = ""
 
 
 class _UnavailableAudit:
@@ -122,7 +128,7 @@ def new_session_id():
     return stamp + "-" + secrets.token_hex(4)
 
 
-def failed_result(reason, full_auto, session_id=None, warnings=()):
+def failed_result(reason, full_auto, session_id=None, warnings=(), root=""):
     return TaskResult(
         status="failed",
         reason=reason,
@@ -133,6 +139,7 @@ def failed_result(reason, full_auto, session_id=None, warnings=()):
         diff=empty_diff(),
         ledger=[],
         warnings=tuple(warnings),
+        root=root,
     )
 
 
@@ -388,4 +395,5 @@ def run_exec(model, task, root, sandbox, full_auto, *, approver=None,
         ledger=ledger.view(),
         warnings=tuple(warnings),
         verifier=None,
+        root=root,
     )

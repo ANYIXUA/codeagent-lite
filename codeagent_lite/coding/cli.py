@@ -357,8 +357,10 @@ def _dispatch(cmd, stdin, stdout, stderr, isatty):
             result = runtime.run_exec(model, cmd.task, root.path, cmd.sandbox,
                                       cmd.full_auto, audit_factory=build_audit)
         except Exception:
-            # 未预期异常只输出稳定码与脱敏结果，不输出异常原文或 traceback。
-            result = runtime.failed_result("internal_error", cmd.full_auto)
+            # 未预期异常只输出稳定码与脱敏结果，不输出异常原文或 traceback；
+            # 失败结果仍绑定已探测的仓库根，便于 JSON 输出核对运行位置。
+            result = runtime.failed_result("internal_error", cmd.full_auto,
+                                           root=root.path)
         warnings = list(getattr(result, "warnings", ()) or ())
         if cmd.json:
             # JSON 模式下警告只进入 JSON 的 warnings 数组，保证 stdout 是单个对象、

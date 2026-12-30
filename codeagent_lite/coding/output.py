@@ -22,9 +22,15 @@ def _safe_ledger(events):
 
 
 def json_object(result):
+    # `exec --json` 必须让机器调用方看到本次绑定的仓库根：`repo_root` 与
+    # 会话头字段同名，`root` 与模型上下文中的根字段同名，两者都取
+    # `git rev-parse --show-toplevel` 的自然结果，避免调用方猜测字段名。
+    root = getattr(result, "root", "") or ""
     return {
         "version": VERSION,
         "session_id": result.session_id,
+        "repo_root": root,
+        "root": root,
         "status": result.status,
         "reason": result.reason,
         "exit_code": result.exit_code,

@@ -360,7 +360,14 @@ class CodingGateway:
                 # 处理器只允许用稳定码失败；异常原文不进入观察或审计。
                 observation = envelope_error(exc.code)
             except Exception:
-                observation = envelope_error("tool_error")
+                # 非 ToolError 是处理器内部未预期异常，不得伪装成可恢复的
+                # tool_error 观察；只记稳定失败事件后上抛，由运行时映射为
+                # failed/internal_error（退出码 1），且不带异常原文。
+                self.ledger.record(turn=self.turn, dispatch_id=dispatch_id,
+                                   tool=tool, decision="error",
+                                   stage="execute", code="internal_error",
+                                   executed=True, charge=0)
+                raise
         duration_ms = max(0, int(round((time.monotonic() - started) * 1000)))
         if not isinstance(observation, dict) or "status" not in observation:
             observation = envelope_error("tool_error")

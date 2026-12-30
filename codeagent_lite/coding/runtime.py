@@ -29,6 +29,7 @@ import time
 
 from .audit import AuditError, MemoryAudit
 from .config import CodingLimits
+from .context import ContextAssembler, ContextStop
 from .gateway import CodingGateway, ToolRequest
 from .ledger import Ledger
 from .providers import TurnDecision
@@ -246,6 +247,8 @@ def run_exec(model, task, root, sandbox, full_auto, *, approver=None,
     final_message = ""
     status, reason, exit_code = "completed", "completed", 0
     step_no = 0
+    current_step_sm = None
+    assembler = ContextAssembler(limits.max_context_bytes)
 
     try:
         while True:
@@ -254,16 +257,44 @@ def run_exec(model, task, root, sandbox, full_auto, *, approver=None,
             # 最后一回合只允许结束：传给模型的工具目录为空。
             catalog = [] if last_turn else registry.catalog()
             step_sm = RunStateMachine()
+            current_step_sm = step_sm
             transition("step", step_sm, "running", "start", step_no)
             emit({"event": "step_started", "step": step_no})
-            context = {
+
+            # 每次调用模型前先按 UTF-8 字节预算装配上下文；装配失败（硬约束
+            # 或最近完整交互装不下）必须在此停止，模型与工具调用次数均为 0。
+            remaining = {
+                "turns": max(0, limits.max_turns - (step_no - 1)),
+                "tool_calls": max(0, limits.max_tool_calls
+                                  - ledger.tool_calls_used),
+            }
+            projection = assembler.build({
                 "task": task,
                 "root": root,
                 "sandbox": sandbox,
                 "full_auto": bool(full_auto),
                 "catalog": catalog,
                 "history": history,
-            }
+                "remaining": remaining,
+                "last_turn": last_turn,
+                "agents_md": "",
+            })
+            if isinstance(projection, ContextStop):
+                # 上下文预算不足时不能在缺约束或半截交互上继续：停止且不消耗
+                # 回合/工具预算，退出码 2。
+                transition("step", step_sm, "stopped", projection.code, step_no)
+                status, reason, exit_code = "stopped", projection.code, 2
+                transition("run", sm, "stopped", projection.code, 0)
+                break
+            if projection.dropped:
+                # 丢弃旧交互只影响本次投影；记录审计事件便于核对模型实际看到
+                # 了多少历史，会话文件中的原始记录不被删除。
+                emit({
+                    "event": "context_dropped",
+                    "step": step_no,
+                    "dropped": int(projection.dropped),
+                })
+            context = projection.context
             ledger.turns_used += 1
             try:
                 decision = model.next(context, catalog)
@@ -281,22 +312,30 @@ def run_exec(model, task, root, sandbox, full_auto, *, approver=None,
                     transition("run", sm, "stopped", "max_turns", 0)
                     break
                 budget_stop = False
+                tool_records = []
                 for call in tool_requests:
                     gateway.turn = step_no
                     request = ToolRequest(tool=call.tool,
                                           arguments=call.arguments,
                                           call_id=call.call_id)
+                    # 串行逐个过完整网关：任一调用被拒只返回它自己的观察，
+                    # 继续同轮后续调用；只有预算耗尽等终止码才跳出停止。
                     observation = gateway.dispatch(request)
-                    history.append({
-                        "step": step_no,
+                    tool_records.append({
                         "tool": call.tool,
                         "arguments": copy.deepcopy(call.arguments),
-                        "observation": observation,
+                        "call_id": call.call_id,
+                        "observation": copy.deepcopy(observation),
                     })
                     if observation.get("code") == "max_tool_calls":
                         # 预算耗尽：停止，不再调用后续模型或工具。
                         budget_stop = True
                         break
+                if tool_records:
+                    # 同一回合的全部工具调用/观察作为完整交互组进入历史，
+                    # 后续预算丢弃时整组保留或整组丢弃，不拆半组。
+                    history.append({"turn": step_no,
+                                    "tool_calls": tool_records})
                 if budget_stop:
                     transition("step", step_sm, "stopped", "max_tool_calls",
                                step_no)
@@ -315,6 +354,13 @@ def run_exec(model, task, root, sandbox, full_auto, *, approver=None,
             transition("run", sm, "completed", "done", 0)
             break
     except Exception:
+        if current_step_sm is not None \
+                and current_step_sm.state not in TERMINAL_STATES:
+            try:
+                transition("step", current_step_sm, "failed", "internal_error",
+                           step_no)
+            except StateTransitionError:
+                pass
         if sm.state not in TERMINAL_STATES:
             try:
                 transition("run", sm, "failed", "internal_error", 0)

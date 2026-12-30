@@ -53,20 +53,43 @@ class MockModel:
         self._index += 1
         if isinstance(entry, str):
             return TurnDecision(final_message=entry)
-        if isinstance(entry, dict):
+        if isinstance(entry, TurnDecision):
+            return TurnDecision(
+                tool_requests=tuple(_as_tool_call(item)
+                                    for item in entry.tool_requests),
+                final_message=entry.final_message,
+            )
+        if isinstance(entry, (dict, ToolCall)) or _is_tool_call_like(entry):
             entry = [entry]
         if isinstance(entry, (list, tuple)):
-            calls = []
-            for item in entry:
-                if isinstance(item, ToolCall):
-                    calls.append(item)
-                elif isinstance(item, dict):
-                    calls.append(ToolCall(
-                        tool=item.get("tool", ""),
-                        arguments=item.get("arguments", {}),
-                        call_id=item.get("call_id", ""),
-                    ))
-                else:
-                    raise RuntimeError("invalid_script")
-            return TurnDecision(tool_requests=tuple(calls))
+            return TurnDecision(
+                tool_requests=tuple(_as_tool_call(item) for item in entry))
         raise RuntimeError("invalid_script")
+
+
+def _is_tool_call_like(item):
+    """兼容网关 ToolRequest 等只暴露 tool/arguments/call_id 的调用对象。
+
+    providers 不导入 gateway，避免模型层反向依赖网关结构；只需按字段鸭子
+    类型归一为 ToolCall，运行时再转回自己的请求对象，处理器引用永不可见。
+    """
+    return (hasattr(item, "tool") and hasattr(item, "arguments")
+            and hasattr(item, "call_id"))
+
+
+def _as_tool_call(item):
+    if isinstance(item, ToolCall):
+        return item
+    if isinstance(item, dict):
+        return ToolCall(
+            tool=item.get("tool", ""),
+            arguments=item.get("arguments", {}),
+            call_id=item.get("call_id", ""),
+        )
+    if _is_tool_call_like(item):
+        return ToolCall(
+            tool=getattr(item, "tool"),
+            arguments=getattr(item, "arguments"),
+            call_id=getattr(item, "call_id", ""),
+        )
+    raise RuntimeError("invalid_script")
